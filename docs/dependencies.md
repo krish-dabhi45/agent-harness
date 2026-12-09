@@ -73,7 +73,7 @@ Public registries (2026-12-09, `docs/evidence/phase3-registry/`):
 - `sampleproject==4.0.0` plus `peppercorn` 0.6 from PyPI. PEP 740 verified for sampleproject; none published for peppercorn.
 - `semver@7.6.3` from npm, with the registry signature verified.
 Both were provisioned and run in the bubblewrap sandbox; the second run came from the verified cache.
-macOS and Windows: on the CI matrix (see `PROGRESS.md`).
+macOS and Windows: the CI matrix passes (run 48305849304). The sandbox backend is Linux-only, so there, provisioning was exercised with trusted-local and POSIX-shell fixtures were skipped.
 
 **Known limitations:**
 - **Provenance:** npm provenance attestations are not verified.

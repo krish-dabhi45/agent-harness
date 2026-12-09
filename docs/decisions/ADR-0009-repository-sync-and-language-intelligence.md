@@ -2,7 +2,7 @@
 
 - Status: accepted (maintainer sprint directive "Phase 3 Review and Next Implementation Sprint", 2026-12-09).
 - **Verified:** offline on Linux x86_64. A real headless language server was run (Dart SDK 3.13.5).
-- **Not verified:** any live provider call; macOS and Windows until the CI matrix has run (see `PROGRESS.md`).
+- **Not verified:** any live provider call.
 - **Verified 2026-12-09 (gap sprint):** VS Code providers in a real extension host (VS Code 1.144.1); git checkout, edit-during-scan and permission-change scenarios; global excludes file; Tree-sitter JS/TS; I06 ranking evaluation.
 - Code: `src/agent_harness/index.py` (rewritten in place, v0.2 API kept), `language.py` (new), `tools.py` (`workspace_path`, `code_intel`, `index_dependencies`, edit notification, unsaved-buffer guard), `ide.py` (shared index, host notifications, `ide_request`), `execution.py` (`spawn`/`stop`), `providers.py`/`kernel.py` (caching), `cli.py` (`--language-server`), `ide/vscode/{language.js,extension.js,package.json}`.
 - Tests: `tests/test_index_sync.py` (10), `tests/test_language.py` (6), `tests/test_prompt_caching.py` (2), `ide/vscode/language.test.js` (3, mock VS Code API). Benchmark: `benchmarks/index_sync.py`.
@@ -82,7 +82,7 @@ SDK support checked in the installed versions: openai 2.54.0 `prompt_cache_key`;
   - **Not done:** no rank fusion (symbols, imports, open files) is built yet (§10.3). No embedding retrieval exists, so none is enabled by default.
 
 ## Gaps
-- macOS/Windows notification paths (poll mode) and code paths: running on the CI matrix (see `PROGRESS.md` for the result).
+- macOS/Windows: the full suite passes on the CI matrix (run 48305849304), including poll mode. Native notifications (FSEvents/ReadDirectoryChangesW) are not implemented; poll mode plus VS Code file events is used.
 - Live cache-hit measurement (live provider runs are operator-run).
 - Python and JS/TS headless LSP servers are not installed. The VS Code path covers JS/TS, and Python providers need a Python language extension in VS Code.
 - Retrieval rank fusion (§10.3).
