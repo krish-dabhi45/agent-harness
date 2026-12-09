@@ -511,7 +511,7 @@
   "requirement_id": "REQ-ARCH",
   "test_id": "PLATFORMS",
   "expected": "Runs on Linux, macOS, Windows",
-  "status": "IN_PROGRESS",
+  "status": "PASSED",
   "implementation_refs": [
    "src/agent_harness/execution.py",
    "src/agent_harness/tools.py",
@@ -522,12 +522,12 @@
   "evidence_ids": [
    "docs/evidence/phase2/pytest.txt"
   ],
-  "observed": "Linux executed (65 passed). macOS/Windows code paths written (lock, O_BINARY, junctions, drive paths, taskkill tree kill, env, venv Scripts, state dirs) but not executed. Sandbox refused on macOS/Windows. Phase 3: capability provisioning paths (msvcrt lock, Scripts/.exe, npm-cli.js location, PATH-based trusted tools on Windows) written, not executed.",
+  "observed": "CI run 48305849304 (GitHub Actions, private repo): ubuntu 147 passed/10 skipped, macOS 121/36, Windows 116/41, py3.12+3.13, Node 4/4. Skips are platform-gated (sandbox Linux x86_64 only, inotify Linux only, POSIX shell fixtures). Sandbox refused on macOS/Windows by design.",
   "environment": "docs/evidence/phase1/environment.txt",
   "timestamp": "2026-12-09",
   "source_type": null,
-  "blocker": "No macOS/Windows host or CI runner available in this session",
-  "next_action": "Push to a remote with Actions enabled (matrix ready), or run pytest on a Mac and a Windows machine"
+  "blocker": null,
+  "next_action": "macOS Seatbelt sandbox if macOS is targeted; native FSEvents/ReadDirectoryChangesW watchers only if poll mode proves too slow"
  },
  {
   "requirement_id": "REQ-COMPACT",
