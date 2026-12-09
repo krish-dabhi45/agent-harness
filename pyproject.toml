@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "agent-harness"
+version = "0.2.0"
+requires-python = ">=3.12"
+dependencies = ["httpx>=0.27,<1", "jsonschema>=4.23,<5"]
+[project.optional-dependencies]
+openai = ["openai>=1.100,<3"]
+anthropic = ["anthropic>=0.60,<1"]
+providers = ["openai>=1.100,<3", "anthropic>=0.60,<1"]
+test = ["pytest>=8,<10"]
+[project.scripts]
+agent-harness = "agent_harness.cli:main"
+agent-harness-ide = "agent_harness.ide:main"
+[tool.setuptools.packages.find]
+where = ["src"]
+[tool.pytest.ini_options]
+pythonpath = ["src"]

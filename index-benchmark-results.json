@@ -1,0 +1,31 @@
+{
+  "python": "3.13.5",
+  "files": 1000,
+  "cold_ms": 212.768,
+  "initial": {
+    "scanned": 1000,
+    "changed": 1000,
+    "reused": 0,
+    "deleted": 0,
+    "skipped": 0
+  },
+  "unchanged_refresh": {
+    "p50_ms": 24.059,
+    "p95_ms": 68.994,
+    "n": 20
+  },
+  "one_file_changed_ms": 28.317,
+  "delta": {
+    "scanned": 1000,
+    "changed": 1,
+    "reused": 999,
+    "deleted": 0,
+    "skipped": 0
+  },
+  "exact_symbol_query": {
+    "p50_ms": 0.097,
+    "p95_ms": 0.183,
+    "n": 100
+  },
+  "scope": "Synthetic local files, no model, network or IDE IPC"
+}
