@@ -35,7 +35,7 @@ Format: `docs/plan/PHASE_LEDGER_TEMPLATE.md`. Machine-readable ledger: `docs/req
 | REQ-MODEL D03 | model list gate, env-only credentials | PASSED | Phase 2 tests |
 | REQ-MODEL M01–M09 | adapters (offline, real SDK + mock HTTP) | IN_PROGRESS | live M07 skipped: no keys |
 | REQ-KERNEL K07-tokens | token budget | PASSED | unknown usage stops budgeted runs |
-| REQ-ARCH platforms | Linux/macOS/Windows | IN_PROGRESS | Linux executed; macOS/Windows not executed |
+| REQ-ARCH platforms | Linux/macOS/Windows | PASSED | CI run 48305849304 green on all three (platform-gated skips listed in the gap sprint section) |
 | REQ-DEPS DPT01–DPT08 | dependency provisioning | PASSED | `tests/test_dependencies.py` (30 tests incl. sandbox variants); `docs/evidence/phase3/` |
 | REQ-DEPS e2e crop | DEPS-E2E-CROP | PASSED | fixture crop wheel provisioned in sandbox; output validated by system Pillow 12.1.1 |
 | REQ-DEPS real registry | DEPS-REAL-REGISTRY | BLOCKED | external package sources not authorized |
