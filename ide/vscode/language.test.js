@@ -3,17 +3,19 @@
 // It does not prove behaviour inside a real VS Code extension host.
 const test=require('node:test');
 const assert=require('node:assert');
+const path=require('node:path');
 const {language,cpToUtf16,utf16ToCp}=require('./language');
-const root='/ws';
+const root=path.resolve('/ws');  // native: D:\\ws on Windows
+const W=(...p)=>path.join(root,...p);
 class Position{constructor(line,character){this.line=line;this.character=character;}}
 const Uri={file:p=>({fsPath:p,scheme:'file',toString(){return 'file://'+p;}})};
-const files={'/ws/a.ts':['const s = "😀";','greet(s);','function greet(x: string) {}'],'/ws/lib/b.ts':['export const 😀x = 1; export function far() {}']};
+const files={[W('a.ts')]:['const s = "😀";','greet(s);','function greet(x: string) {}'],[W('lib','b.ts')]:['export const 😀x = 1; export function far() {}']};
 function fake(calls){
   return {Position,Uri,SymbolKind:{11:'Function',12:'Variable'},
     workspace:{openTextDocument:async u=>{const lines=files[u.fsPath];if(!lines) throw new Error('missing '+u.fsPath);return {lineCount:lines.length,lineAt:i=>({text:lines[i]}),version:5,isDirty:true};}},
     commands:{executeCommand:async(name,uri,pos)=>{calls.push([name,uri.fsPath,pos&&[pos.line,pos.character]]);
-      if(name==='vscode.executeDefinitionProvider') return [{targetUri:Uri.file('/ws/lib/b.ts'),targetSelectionRange:{start:new Position(0,37)}},{uri:Uri.file('/usr/lib/lib.d.ts'),range:{start:new Position(9,0)}}];
-      if(name==='vscode.executeReferenceProvider') return [{uri:Uri.file('/ws/a.ts'),range:{start:new Position(1,0)}}];
+      if(name==='vscode.executeDefinitionProvider') return [{targetUri:Uri.file(W('lib','b.ts')),targetSelectionRange:{start:new Position(0,37)}},{uri:Uri.file('/usr/lib/lib.d.ts'),range:{start:new Position(9,0)}}];
+      if(name==='vscode.executeReferenceProvider') return [{uri:Uri.file(W('a.ts')),range:{start:new Position(1,0)}}];
       if(name==='vscode.executeDocumentSymbolProvider') return [{name:'greet',kind:11,selectionRange:{start:new Position(2,9)},children:[{name:'x',kind:12,selectionRange:{start:new Position(2,15)}}]}];
       if(name==='vscode.executeHoverProvider') return [{contents:[{value:'function greet(x: string): void'},'plain']}];}},
     languages:{getDiagnostics:()=>[{range:{start:new Position(0,13)},severity:0,message:'bad',source:'ts',code:{value:2322}}]}};
@@ -27,7 +29,7 @@ test('code point <-> UTF-16 conversion around astral characters',()=>{
 test('requests map to VS Code providers and results back to workspace positions',async()=>{
   const calls=[];const vscode=fake(calls);
   const def=await language(vscode,root,{action:'definition',path:'a.ts',line:2,character:1});
-  assert.deepStrictEqual(calls[0],['vscode.executeDefinitionProvider','/ws/a.ts',[1,0]]);
+  assert.deepStrictEqual(calls[0],['vscode.executeDefinitionProvider',W('a.ts'),[1,0]]);
   assert.deepStrictEqual(def,{version:5,dirty:true,results:[{path:'lib/b.ts',line:1,character:37},{external:'lib.d.ts',line:10}]});
   const refs=await language(vscode,root,{action:'references',path:'a.ts',line:3,character:10});
   assert.deepStrictEqual(refs.results,[{path:'a.ts',line:2,character:1}]);
