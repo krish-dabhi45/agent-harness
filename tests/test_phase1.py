@@ -208,7 +208,7 @@ def test_s_secret_canaries_redacted_and_never_written_back(tmp_path):
     async def case():
         canary='sk-proj-'+'C4NARY'*6
         body=f'import os\nOPENAI_API_KEY={canary}\napi_key = "C4NARYliteral9876"\nDB_PASSWORD=C4NARYplainvalue\ntoken=os.environ.get("X")\nmax_tokens=8192\n'
-        (tmp_path/'settings.py').write_text(body); h=sha(body.encode())
+        (tmp_path/'settings.py').write_bytes(body.encode()); h=sha(body.encode())  # bytes: no CRLF translation on Windows
         t=Tools(tmp_path)
         try:
             r=await t.invoke(Call('1','read_file',{'path':'settings.py'}))
@@ -268,7 +268,7 @@ def _service_run(tmp_path,turns,**extra):
 
 def test_undo_restores_only_unchanged_agent_edits(tmp_path):
     async def case():
-        root=tmp_path/'ws'; root.mkdir(); (root/'b.py').write_text('old\n'); h=sha(b'old\n')
+        root=tmp_path/'ws'; root.mkdir(); (root/'b.py').write_bytes(b'old\n'); h=sha(b'old\n')
         turns=[Turn([Call('1','write_file',{'path':'a.py','content':'a\n','expected_sha256':'absent'}),Call('2','edit_file',{'path':'b.py','old_text':'old','new_text':'new','expected_sha256':h})]),
                Turn([Call('3','write_file',{'path':'a.py','content':'a2\n','expected_sha256':sha(b'a\n')})]),Turn(text='done')]
         root,svc,messages,start=_service_run(tmp_path,turns)

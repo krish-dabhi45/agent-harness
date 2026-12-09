@@ -198,7 +198,8 @@ class Service:
 
     def _rel(self,path):
         p=Path(path)
-        rel=p.relative_to(self.root).as_posix() if p.is_absolute() and p.is_relative_to(self.root) else None if p.is_absolute() else p.as_posix()
+        # Rooted or drive-relative paths (Windows '/x', 'C:x') are not workspace-relative: only absolute paths inside the root.
+        rel=(p.relative_to(self.root).as_posix() if p.is_absolute() and p.is_relative_to(self.root) else None) if p.drive or p.root else p.as_posix()
         return rel if rel and not rel.startswith('..') else None
 
     def _host(self,op,msg):

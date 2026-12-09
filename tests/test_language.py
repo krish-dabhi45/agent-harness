@@ -21,7 +21,7 @@ _probe = {}
 
 def workspace(tmp_path, files):
     root = (tmp_path/'ws'); root.mkdir()
-    for k, v in files.items(): (root/k).parent.mkdir(parents=True, exist_ok=True); (root/k).write_text(v)
+    for k, v in files.items(): (root/k).parent.mkdir(parents=True, exist_ok=True); (root/k).write_bytes(v.encode())  # UTF-8, LF on every OS
     return root.resolve()
 
 def tools(root, tmp_path, mode='trusted-local', **kw):
