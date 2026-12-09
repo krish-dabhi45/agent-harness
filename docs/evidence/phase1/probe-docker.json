@@ -1,0 +1,12 @@
+{
+  "ok": true,
+  "probe": {
+    "mode": "docker",
+    "image": "python:3.12-slim",
+    "verified_isolation": false,
+    "security_options": "[\"name=apparmor,profile=default\",\"name=seccomp,profile=builtin\",\"name=cgroupns\"]",
+    "rootless": false,
+    "available": false,
+    "reason": "image not present locally (--pull=never)"
+  }
+}

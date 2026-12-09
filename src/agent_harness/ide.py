@@ -4,36 +4,78 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
-from .execution import Executor
+from .execution import Executor, lock_exclusive
 from .kernel import Kernel
-from .providers import OpenAIProvider, AnthropicProvider
+from .providers import FixtureProvider
+from . import models
 from .state import State
-from .tools import Tools, image_data
+from .tools import Tools, image_data, workspace_path
+from .index import CodeIndex
+from .language import Documents, Unavailable
 
 MAX_LINE=256_000
+def state_home():
+    """Per-user state root: %LOCALAPPDATA% on Windows, ~/Library/Application Support on macOS, XDG state on Linux."""
+    if os.name=='nt': return Path(os.environ.get('LOCALAPPDATA') or Path.home()/'AppData'/'Local')/'agent-harness'
+    if sys.platform=='darwin': return Path.home()/'Library'/'Application Support'/'agent-harness'
+    return Path(os.environ.get('XDG_STATE_HOME') or Path.home()/'.local'/'state')/'agent-harness'
+DEFAULT_STATE_DIR=str(state_home()/'ide')
+
+OPS=('hello','start','resume','cancel','inspect','recover','undo','probe','models')
+# Notifications from the extension host (never the webview); no reply is sent.
+HOST_OPS=('documents','fs_changed','ide_response')
+MODES=('inspect','edit','execute')
+# Budget caps an untrusted client can request: (min, max).
+BUDGETS={'max_turns':(1,200),'max_calls':(1,2000),'max_seconds':(1,86400),'max_tokens':(1,100_000_000)}
+
+def language_server(cfg):
+    """Operator setting for the one headless language server: {command: [argv], extensions: ['.ext'], language_id}."""
+    if cfg is None: return None
+    ok=isinstance(cfg,dict) and isinstance(cfg.get('command'),list) and 1<=len(cfg['command'])<=32 and all(isinstance(x,str) and x and len(x)<4096 for x in cfg['command']) \
+        and isinstance(cfg.get('extensions'),list) and 1<=len(cfg['extensions'])<=16 and all(isinstance(e,str) and re.fullmatch(r'\.[A-Za-z0-9]{1,10}',e) for e in cfg['extensions']) \
+        and isinstance(cfg.get('language_id'),str) and re.fullmatch(r'[a-z0-9_.-]{1,40}',cfg['language_id'])
+    if not ok: raise ValueError('language_server must be {"command": [argv], "extensions": [".ext"], "language_id": "id"}')
+    return cfg
 
 def default_provider(provider,model):
-    key={'openai':'OPENAI_API_KEY','anthropic':'ANTHROPIC_API_KEY'}[provider]
-    if not os.environ.get(key): raise ValueError(f'{key} is not configured in the IDE process environment')
-    return (OpenAIProvider if provider=='openai' else AnthropicProvider)(model)
+    if provider=='fixture':
+        # Operator-only switch (environment), never selectable by webview input alone.
+        if os.environ.get('AGENT_HARNESS_FIXTURE_PROVIDER')!='1': raise ValueError('fixture provider is disabled; set AGENT_HARNESS_FIXTURE_PROVIDER=1 for offline tests')
+        return FixtureProvider(model)
+    return models.provider(provider,model)
 
 class Service:
-    def __init__(self,root,state_dir,send,provider_factory=default_provider):
+    def __init__(self,root,state_dir,send,provider_factory=default_provider,catalog=None):
         self.root=Path(root).resolve(strict=True)
         self.state_dir=Path(state_dir).expanduser().resolve()
         if not self.root.is_dir() or self.state_dir.is_relative_to(self.root): raise ValueError('state directory must be outside workspace')
         self.state_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
         self.workspace_id=hashlib.sha256(str(self.root).encode()).hexdigest()[:24]
-        import fcntl
-        self.lock_fd=os.open(self.state_dir/(self.workspace_id+'.lock'),os.O_CREAT|os.O_RDWR,0o600)
+        # Lock lives in one per-user directory (not the state dir) so CLI and IDE exclude each other even with different state dirs.
+        lock_dir=Path(os.environ.get('AGENT_HARNESS_LOCK_DIR') or state_home()/'locks').expanduser()
+        lock_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
+        self.lock_fd=os.open(lock_dir/(self.workspace_id+'.lock'),os.O_CREAT|os.O_RDWR,0o600)
         try:
-            fcntl.flock(self.lock_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            try: lock_exclusive(self.lock_fd)
+            except BlockingIOError: raise RuntimeError('workspace is in use by another agent-harness process (IDE or CLI)') from None
             self.state=State(self.state_dir/(self.workspace_id+'.sqlite3'))
         except BaseException:
             os.close(self.lock_fd); raise
         self.send=send; self.factory=provider_factory; self.active=None
+        # Real providers: the model must be in the endpoint's own list. Injected factories (tests) bring their own model.
+        self.catalog=catalog or (models.list_models if provider_factory is default_provider else None)
+        self.model_cache={}
+        # One index per service: its watcher keeps it current across runs; restart reconciles from disk.
+        self.index=None; self.documents=Documents()
+        self.ide_capable=False; self.ide_pending={}; self.ide_seq=0
+
+    async def _models(self,provider,refresh=False):
+        # shortcut: cached for the service lifetime; 'models' with refresh=true re-fetches after the operator adds models.
+        if refresh or provider not in self.model_cache: self.model_cache[provider]=await self.catalog(provider)
+        return self.model_cache[provider]
 
     def emit(self,event,**data): self.send({'event':event,**data})
     async def handle(self,msg):
@@ -41,23 +83,50 @@ class Service:
         try:
             if not isinstance(msg,dict): raise ValueError('message must be an object')
             op=msg.get('op')
-            if op=='hello': return self.emit('reply',id=request,ok=True,protocol=1,workspace=str(self.root))
+            if op=='hello':
+                caps=msg.get('capabilities',[])
+                self.ide_capable=isinstance(caps,list) and 'language' in caps
+                return self.emit('reply',id=request,ok=True,protocol=1,ops=list(OPS),workspace=str(self.root))
+            if op in HOST_OPS: return self._host(op,msg)
             if op=='cancel':
                 if self.active and not self.active.done(): self.active.cancel()
                 return self.emit('reply',id=request,ok=True)
             if op=='inspect':
                 status,data=self.state.load(msg['run_id'])
-                return self.emit('reply',id=request,ok=True,status=status,summary={k:data.get(k) for k in ('turns','calls','reason','last_text','verification','usage')})
-            if op not in ('start','resume'): raise ValueError('unknown operation')
+                actions=[{k:a[k] for k in ('turn','call_id','name','effect','status','ok','code','path')} for a in self.state.actions(msg['run_id'])]
+                return self.emit('reply',id=request,ok=True,status=status,summary={k:data.get(k) for k in ('turns','calls','reason','last_text','verification','usage','budgets','policy')}|{'actions':actions[-200:]})
+            if op not in OPS: raise ValueError('unknown operation')
             if self.active and not self.active.done(): raise ValueError('workspace already has an active run')
-            provider=msg.get('provider'); model=msg.get('model'); task=msg.get('task')
-            if provider not in ('openai','anthropic') or not isinstance(model,str) or not model.strip() or len(model)>200: raise ValueError('choose a provider and explicit model ID')
+            if op=='undo': return self.emit('reply',id=request,ok=True,**await self._undo(msg['run_id']))
             mode=msg.get('execution','disabled'); image=msg.get('docker_image')
-            if mode not in ('disabled','docker','trusted-local'): raise ValueError('invalid execution mode')
-            allow_write=msg.get('allow_write',False)
-            if type(allow_write) is not bool: raise ValueError('allow_write must be boolean')
-            if mode!='disabled' and (not allow_write or msg.get('confirm_execution') is not True): raise ValueError('command execution requires explicit operator confirmation and write access')
+            if mode not in ('disabled','docker','trusted-local','sandbox'): raise ValueError('invalid execution mode')
+            read_paths=msg.get('sandbox_read',[])
+            if not isinstance(read_paths,list) or len(read_paths)>16 or any(not isinstance(x,str) or not os.path.isabs(x) or not os.path.isdir(x) or os.path.realpath(x)!=x for x in read_paths): raise ValueError('sandbox_read must be up to 16 existing absolute directories without symlinks')
+            if read_paths and mode!='sandbox': raise ValueError('sandbox_read requires the sandbox backend')
             if mode=='docker' and (not isinstance(image,str) or not image or image.startswith('-')): raise ValueError('explicit Docker image required')
+            if op=='probe': return self.emit('reply',id=request,ok=True,probe=await Executor(self.root,mode,image,read_paths).probe())
+            if op=='models':
+                provider=msg.get('provider')
+                if provider not in ('openai','anthropic'): raise ValueError('provider must be openai or anthropic')
+                if not self.catalog: raise ValueError('model listing unavailable for this service')
+                return self.emit('reply',id=request,ok=True,endpoint=models.endpoint(provider),models=await self._models(provider,msg.get('refresh') is True))
+            provider=msg.get('provider'); model=msg.get('model'); task=msg.get('task')
+            if provider not in ('openai','anthropic','fixture') or not isinstance(model,str) or not model.strip() or len(model)>200: raise ValueError('choose a provider and explicit model ID')
+            # Permission mode; protocol-1 clients send allow_write/execution only.
+            access=msg.get('mode')
+            if 'allow_write' in msg and type(msg['allow_write']) is not bool: raise ValueError('allow_write must be boolean')
+            if access is None: access='execute' if mode!='disabled' else 'edit' if msg.get('allow_write') is True else 'inspect'
+            if access not in MODES: raise ValueError('mode must be inspect, edit or execute')
+            allow_write=access!='inspect'
+            if 'allow_write' in msg and msg['allow_write']!=allow_write: raise ValueError('allow_write conflicts with mode')
+            if (access=='execute')!=(mode!='disabled'): raise ValueError('execute mode requires a command backend, and a command backend requires execute mode')
+            if mode!='disabled' and msg.get('confirm_execution') is not True: raise ValueError('command execution requires explicit operator confirmation and write access')
+            budgets={}
+            for k,(lo,hi) in BUDGETS.items():
+                if k in msg:
+                    if type(msg[k]) is not int or not lo<=msg[k]<=hi: raise ValueError(f'{k} must be an integer in [{lo}, {hi}]')
+                    if op!='start': raise ValueError('resume uses saved budgets; budget extension is not supported')
+                    budgets[k]=msg[k]
             verify=msg.get('verify')
             if verify is not None and (mode=='disabled' or not isinstance(verify,list) or not verify or len(verify)>64 or any(not isinstance(x,str) or not x or len(x)>8192 for x in verify)): raise ValueError('verification requires enabled execution and a nonempty argv array')
             pause=msg.get('pause_after_turns')
@@ -67,30 +136,50 @@ class Service:
             if not isinstance(images,list) or len(images)>1 or any(not isinstance(x,str) for x in images): raise ValueError('at most one image path supported per task')
             key=os.getenv('BRAVE_SEARCH_API_KEY') if msg.get('web_search') is True else None
             if msg.get('web_search') is True and not key: raise ValueError('BRAVE_SEARCH_API_KEY is not configured')
+            # Operator overrides for endpoints that publish no limits (e.g. OpenAI /v1/models, Ollama).
+            for k in ('context_window','max_output'):
+                if k in msg and (type(msg[k]) is not int or not 1024<=msg[k]<=100_000_000): raise ValueError(f'{k} must be an integer in [1024, 100000000]')
+                if k in msg and op!='start': raise ValueError('resume uses the saved context limits')
+            entry={}
+            if self.catalog and provider!='fixture':
+                offered=await self._models(provider)
+                entry=next((m for m in offered if m['id']==model),None)
+                if entry is None:
+                    raise ValueError(f'model {model!r} is not offered by {models.endpoint(provider)["base_url"]} ({len(offered)} models available; use the models operation)')
+            context={'window':msg.get('context_window') or entry.get('context') or models.DEFAULT_CONTEXT,
+                     'max_output':msg.get('max_output') or entry.get('max_output'),
+                     'source':'operator' if 'context_window' in msg else entry.get('limits_source') or 'assumed_default',
+                     # Anthropic: from the model list capability; OpenAI Responses: attempted, disabled for the run on a 4xx.
+                     'native':bool(entry.get('native_compaction')) or (self.catalog is not None and provider=='openai' and models.endpoint(provider)['api']=='openai-responses')}
             p=self.factory(provider,model)
             tools=None
             try:
                 resolver=None
                 catalog=self.state_dir/'capabilities.json'
-                if mode=='trusted-local' and catalog.is_file():
+                if mode in ('trusted-local','sandbox') and catalog.is_file():
                     from .capabilities import CapabilityResolver
                     resolver=CapabilityResolver(catalog,self.state_dir/(self.workspace_id+'-tools'),self.root)
-                tools=Tools(self.root,Executor(self.root,mode,image),key,allow_write=allow_write,index_path=self.state_dir/(self.workspace_id+'-index.sqlite3'),capability_resolver=resolver)
+                tools=self._tools(mode,image,key,allow_write,resolver,read_paths,language_server(msg.get('language_server')))
                 rid=None
                 def event(kind,payload):
                     if kind!='tool_delta': self.emit('run_event',run_id=rid,kind=kind,data=payload)
-                k=Kernel(p,tools,self.state,emit=event)
-                if op=='resume':
+                k=Kernel(p,tools,self.state,emit=event,context=context,**budgets)
+                if op in ('resume','recover'):
                     if verify is not None or images: raise ValueError('resume uses saved verifier and attachments')
                     rid=msg['run_id']; status,data=self.state.load(rid)
-                    if status!='paused': raise ValueError('only paused runs can resume')
-                    if data.get('ide_write') is not allow_write or data.get('ide_web') is not bool(key): raise ValueError('resume must preserve tool permissions')
+                    if op=='resume' and status!='paused': raise ValueError('only paused runs can resume')
+                    # The policy fingerprint (v0.3+) supersedes the v0.2 write/web flags.
+                    if data['policy']!=tools.policy() if 'policy' in data else data.get('ide_write') is not allow_write or data.get('ide_web') is not bool(key): raise ValueError('resume must preserve tool permissions')
                     if (data['provider'],data['model'],data['root'],data['executor'],data['image'])!=(provider,model,str(self.root),mode,image): raise ValueError('resume configuration mismatch')
+                    if op=='recover':
+                        try: status,data=k.recover(rid)
+                        finally: await tools.close(); await p.close()
+                        return self.emit('reply',id=request,ok=True,run_id=rid,status=status,reason=data.get('reason',''))
                 else:
                     attachments=[image_data(tools.path(x)) for x in images]
                     rid=k.create(task,attachments,verify)
                     status,data=self.state.load(rid); data.update(ide_write=allow_write,ide_web=bool(key)); self.state.save(rid,status,data)
-                self.emit('reply',id=request,ok=True,run_id=rid)
+                self.emit('reply',id=request,ok=True,run_id=rid,context=self.state.load(rid)[1].get('context'))
                 self.active=asyncio.create_task(self._run(k,rid,p,tools,pause))
                 await asyncio.sleep(0)
             except BaseException:
@@ -101,9 +190,66 @@ class Service:
             detail=str(exc) if isinstance(exc,(ValueError,KeyError)) else type(exc).__name__
             self.emit('reply',id=request,ok=False,error=detail[:500])
 
+    def _index(self):
+        if self.index is None:
+            self.index=CodeIndex(self.root,self.state_dir/(self.workspace_id+'-index.sqlite3'),lambda r: workspace_path(self.root,r))
+            self.index.start()
+        return self.index
+
+    def _rel(self,path):
+        p=Path(path)
+        rel=p.relative_to(self.root).as_posix() if p.is_absolute() and p.is_relative_to(self.root) else None if p.is_absolute() else p.as_posix()
+        return rel if rel and not rel.startswith('..') else None
+
+    def _host(self,op,msg):
+        """Extension-host notifications: editor document versions, file events, answers to ide_request."""
+        if op=='ide_response':
+            fut=self.ide_pending.get(msg.get('request'))
+            if fut and not fut.done():
+                if msg.get('ok') and isinstance(msg.get('result'),dict): fut.set_result(msg['result'])
+                else: fut.set_exception(Unavailable(str(msg.get('error','IDE request failed'))[:300]))
+            return
+        items=msg.get('docs' if op=='documents' else 'paths',[])
+        if not isinstance(items,list) or len(items)>10000: raise ValueError(f'{op}: invalid list')
+        if op=='fs_changed': return self._index().notify(r for r in map(self._rel,(x for x in items if isinstance(x,str))) if r)
+        docs=[{'path':r,'version':d['version'],'dirty':d['dirty']} for d in items if isinstance(d,dict) and type(d.get('version')) is int and isinstance(d.get('dirty'),bool)
+              and isinstance(d.get('path'),str) and (r:=self._rel(d['path']))]
+        self.documents.update(docs,[r for r in map(self._rel,(x for x in msg.get('closed',[]) if isinstance(x,str))) if r])
+
+    async def ide_request(self,op,payload,timeout=5.0):
+        """Ask the VS Code extension host (language providers); Unavailable when it is not connected or does not answer."""
+        if not self.ide_capable: raise Unavailable('no IDE connected')
+        self.ide_seq+=1; rid=self.ide_seq; fut=asyncio.get_running_loop().create_future(); self.ide_pending[rid]=fut
+        try:
+            self.emit('ide_request',id=rid,op=op,**payload)
+            return await asyncio.wait_for(fut,timeout)
+        except TimeoutError: raise Unavailable(f'IDE did not answer within {timeout:.0f}s') from None
+        finally: self.ide_pending.pop(rid,None)
+
+    def _tools(self,mode,image,key,allow_write,resolver=None,read_paths=(),language_server=None):
+        return Tools(self.root,Executor(self.root,mode,image,read_paths),key,allow_write=allow_write,index=self._index(),
+            capability_resolver=resolver,blobs=self.state_dir/(self.workspace_id+'-blobs'),
+            ide=self.ide_request if self.ide_capable else None,language_server=language_server,documents=self.documents)
+
+    async def _undo(self,rid):
+        # Operator-initiated: restores only files whose current content is exactly what this run wrote.
+        status,_=self.state.load(rid)
+        if status in ('running','executing','verifying'): raise ValueError('cannot undo an active run')
+        mutations=[m for a in self.state.actions(rid) if a['status'] in ('RESULT_COMMITTED','APPLIED') for m in a['mutations']]
+        tools=self._tools('disabled',None,None,False)
+        try: r=await tools.undo(mutations)
+        finally: await tools.close()
+        self.state.event(rid,'undo',{'ok':r.ok,'code':r.code,'detail':json.loads(r.text)})
+        return {'run_id':rid,'undo_ok':r.ok,'code':r.code,'detail':json.loads(r.text)}
+
     async def _run(self,k,rid,p,tools,pause):
         try:
             status,data=await k.run(rid,pause_after_turns=pause)
+            ctx=data.get('context') or {}
+            if ctx.get('source')=='observed_overflow':
+                # Remember the learned window for later runs of this model in this service.
+                for m in self.model_cache.get(k.provider.name,()):
+                    if m['id']==k.provider.model: m.update(context=ctx['window'],limits_source='observed_overflow')
             self.emit('finished',run_id=rid,status=status,reason=data.get('reason',''))
         except asyncio.CancelledError:
             self.emit('finished',run_id=rid,status='cancelled',reason='Inspect workspace before retry.'); raise
@@ -114,6 +260,7 @@ class Service:
     async def close(self):
         if self.active and not self.active.done(): self.active.cancel()
         if self.active: await asyncio.gather(self.active,return_exceptions=True)
+        if self.index: self.index.close()
         self.state.close()
         os.close(self.lock_fd)
 
@@ -133,7 +280,7 @@ async def serve(root,state_dir):
     finally: await svc.close()
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--workspace',required=True);p.add_argument('--state-dir',default='~/.local/state/agent-harness/ide');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--workspace',required=True);p.add_argument('--state-dir',default=DEFAULT_STATE_DIR);a=p.parse_args()
     asyncio.run(serve(a.workspace,a.state_dir))
 
 if __name__=='__main__': main()

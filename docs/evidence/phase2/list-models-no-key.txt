@@ -1,0 +1,2 @@
+Configuration error: OPENAI_API_KEY is not configured in this process environment; set it locally, never in chat
+exit=2

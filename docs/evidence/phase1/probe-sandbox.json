@@ -1,0 +1,27 @@
+{
+  "ok": true,
+  "probe": {
+    "mode": "sandbox",
+    "image": null,
+    "verified_isolation": true,
+    "available": true,
+    "checks": {
+      "seccomp_filter": true,
+      "no_new_privs": true,
+      "no_capabilities": true,
+      "root_read_only": true,
+      "run_hidden": true,
+      "home_hidden": true,
+      "network_isolated": true,
+      "cgroup_limits": true
+    },
+    "limits": {
+      "MemoryMax": "2147483648",
+      "MemorySwapMax": "0",
+      "TasksMax": "512"
+    },
+    "bwrap": "0.11.1",
+    "network": "none (loopback only)",
+    "reason": "all sandbox self-test checks passed"
+  }
+}

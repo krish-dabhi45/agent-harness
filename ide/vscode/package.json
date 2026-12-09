@@ -14,7 +14,8 @@
     "configuration": {"title": "Agent Harness", "properties": {
       "agentHarness.python": {"type": "string", "default": "python3", "scope": "machine", "description": "Absolute Python interpreter path containing agent-harness (or python3 on PATH)."},
       "agentHarness.openaiModel": {"type":"string", "default":"", "scope":"machine"},
-      "agentHarness.anthropicModel": {"type":"string", "default":"", "scope":"machine"}
+      "agentHarness.anthropicModel": {"type":"string", "default":"", "scope":"machine"},
+      "agentHarness.languageServer": {"type":["object","null"], "default":null, "scope":"machine", "description": "Optional headless language server used when VS Code providers cannot answer, e.g. {\"command\": [\"/path/to/dart\", \"language-server\", \"--protocol=lsp\"], \"extensions\": [\".dart\"], \"language_id\": \"dart\"}. Starts only with an execution backend enabled (servers can run project code)."}
     }}
   }
 }

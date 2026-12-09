@@ -1,0 +1,140 @@
+{
+  "python": "3.12.16",
+  "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43",
+  "cpus": 4,
+  "scope": "local disk (tmpfs-backed /tmp if so configured), no model/IDE; latencies include SQLite commits",
+  "corpora": {
+    "synthetic-10000": {
+      "cold_build_ms": 3859.6,
+      "files_indexed": 10000,
+      "mode": "watch",
+      "warm_query_ms": {
+        "p50_ms": 0.828,
+        "p95_ms": 0.945,
+        "n": 200
+      },
+      "external_change_to_visible_ms": {
+        "p50_ms": 1.899,
+        "p95_ms": 2.136,
+        "n": 20,
+        "mechanism": "watch"
+      },
+      "agent_edit_notify_to_visible_ms": {
+        "p50_ms": 2.08,
+        "p95_ms": 2.411,
+        "n": 50
+      },
+      "rename_visible_ms": {
+        "p50_ms": 10.515,
+        "p95_ms": 11.688,
+        "n": 10
+      },
+      "burst_1000_files": {
+        "write_ms": 157.8,
+        "converged_after_last_write_ms": 605.4
+      },
+      "restart_reconcile_ms": 1206.2,
+      "restart_reconcile": {
+        "scanned": 10000,
+        "changed": 0,
+        "reused": 10000,
+        "deleted": 0,
+        "skipped": 0
+      },
+      "db_bytes": 22360064,
+      "v02_warm_query_ms": {
+        "p50_ms": 1421.694,
+        "p95_ms": 1422.296,
+        "n": 5
+      }
+    },
+    "this-repository": {
+      "cold_build_ms": 225.9,
+      "files_indexed": 50,
+      "mode": "watch",
+      "warm_query_ms": {
+        "p50_ms": 1.524,
+        "p95_ms": 1.788,
+        "n": 200
+      },
+      "external_change_to_visible_ms": {
+        "p50_ms": 2.907,
+        "p95_ms": 3.883,
+        "n": 20,
+        "mechanism": "watch"
+      },
+      "agent_edit_notify_to_visible_ms": {
+        "p50_ms": 3.075,
+        "p95_ms": 3.751,
+        "n": 50
+      },
+      "rename_visible_ms": {
+        "p50_ms": 6.156,
+        "p95_ms": 6.273,
+        "n": 10
+      },
+      "burst_1000_files": {
+        "write_ms": 6.7,
+        "converged_after_last_write_ms": 226.3
+      },
+      "restart_reconcile_ms": 9.1,
+      "restart_reconcile": {
+        "scanned": 50,
+        "changed": 0,
+        "reused": 50,
+        "deleted": 0,
+        "skipped": 0
+      },
+      "db_bytes": 1245184,
+      "v02_warm_query_ms": {
+        "p50_ms": 9.092,
+        "p95_ms": 9.415,
+        "n": 5
+      }
+    },
+    "cpython-3.12-stdlib": {
+      "cold_build_ms": 3104.1,
+      "files_indexed": 689,
+      "mode": "watch",
+      "warm_query_ms": {
+        "p50_ms": 13.997,
+        "p95_ms": 15.159,
+        "n": 200
+      },
+      "external_change_to_visible_ms": {
+        "p50_ms": 4.417,
+        "p95_ms": 5.073,
+        "n": 20,
+        "mechanism": "watch"
+      },
+      "agent_edit_notify_to_visible_ms": {
+        "p50_ms": 4.494,
+        "p95_ms": 5.52,
+        "n": 50
+      },
+      "rename_visible_ms": {
+        "p50_ms": 7.124,
+        "p95_ms": 7.832,
+        "n": 10
+      },
+      "burst_1000_files": {
+        "write_ms": 89.7,
+        "converged_after_last_write_ms": 3477.9
+      },
+      "restart_reconcile_ms": 103.7,
+      "restart_reconcile": {
+        "scanned": 689,
+        "changed": 0,
+        "reused": 689,
+        "deleted": 0,
+        "skipped": 0
+      },
+      "db_bytes": 20828160,
+      "v02_warm_query_ms": {
+        "p50_ms": 132.055,
+        "p95_ms": 132.712,
+        "n": 5
+      }
+    }
+  }
+}
