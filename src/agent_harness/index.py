@@ -81,7 +81,7 @@ class Ignore:
         self.ordered = list(self.base)
     @staticmethod
     def _read(base, path):
-        try: text = path.read_text(errors='replace') if path.is_file() and not path.is_symlink() else None
+        try: text = path.read_text(encoding='utf-8', errors='replace') if path.is_file() and not path.is_symlink() else None
         except OSError: text = None
         return (base, text, [r for r in map(_rule, text.splitlines()) if r]) if text is not None else None
     def _load(self, base, path):

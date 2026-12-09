@@ -161,7 +161,7 @@ class LspClient:
         lines_of = {rel: text.split('\n')}
         def pos(path, p):
             if path not in lines_of:
-                try: lines_of[path] = (self.root/path).read_text(errors='replace').split('\n')
+                try: lines_of[path] = (self.root/path).read_text(encoding='utf-8', errors='replace').split('\n')
                 except OSError: lines_of[path] = []
             ln = lines_of[path]; t = ln[p['line']] if p['line'] < len(ln) else ''
             return p['line']+1, from_units(t, p['character'], self.encoding)+1
@@ -236,7 +236,7 @@ def fallback(index, root, action, rel, text, line, character):
     return 'lexical', out
 
 def _lines(root, rel):
-    try: return (Path(root)/rel).read_text(errors='replace').split('\n')
+    try: return (Path(root)/rel).read_text(encoding='utf-8', errors='replace').split('\n')
     except OSError: return []
 def _col(lines, line, name):
     t = lines[line-1] if 0 < line <= len(lines) else ''
