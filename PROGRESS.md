@@ -83,7 +83,8 @@ Maintainer decisions:
 | DEPS-REAL-REGISTRY | PASSED: PyPI sampleproject + npm semver provisioned in the sandbox | `docs/evidence/phase3-registry/provision-sandbox.json` |
 | DEPS-PROJECT | BLOCKED by decision (Phase 4 egress) | — |
 | Live providers (M07) | BLOCKED: operator-run | blocker 4 |
-| macOS/Windows | see CI run below | — |
+| macOS/Windows | PASSED on CI. Run 48305849304 (private repo `krish-dabhi45/agent-harness`, branch `phase2-3-gaps`): ubuntu 147 passed / 10 skipped; macOS 121 / 36; Windows 116 / 41; Node 4/4 on each; Python 3.12 and 3.13. Skips are platform-gated: the sandbox is Linux x86_64 only, inotify is Linux only, and some fixtures need POSIX shell/pgrep. Also skipped everywhere: the Dart SDK, the Pillow validator and live tests. | GitHub Actions |
+| CI-found fixes | Throwaway HOME for trusted-local installs/tools (the cache root was HOME). Windows: POSIX import resolution; rooted `/x` paths rejected as documents/notifications; UTF-8 reads of source, `.gitignore`, LSP lines, capability JSON. | commits after `d3b8a91` |
 
 ### Phase 2 prerequisite audit (2026-12-09, before Phase 3)
 
@@ -154,7 +155,7 @@ Phase 2 is therefore **not complete**. P2.4/P2.5, prompt caching, the lockfile a
 2. ~~REQ-EXEC / D02~~ — resolved by ADR-0005. Remaining: network allowlist proxy (Phase 4), aarch64/macOS backends.
 3. ~~REQ-PERF / D10~~ — resolved (ADR-0006).
 4. M07 live — operator-run (decision 2026-12-09). In your own terminal: export `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` (+ optional base URLs). Pick model IDs from `PYTHONPATH=src .venv/bin/python -m agent_harness.cli --list-models --provider openai` (and `anthropic`), then export `AGENT_HARNESS_LIVE_OPENAI_MODEL` / `AGENT_HARNESS_LIVE_ANTHROPIC_MODEL`. Run `AGENT_HARNESS_LIVE=1 PYTHONPATH=src .venv/bin/python -m pytest -m live -rs -s tests/test_live_providers.py` and record the summary here.
-5. macOS/Windows execution — no host here. Operator: a remote with Actions (matrix ready) or local runs on a Mac and a Windows PC. macOS Seatbelt sandbox needs a Mac to verify before it can be enabled.
+5. ~~macOS/Windows execution~~ — CI matrix green (run 48305849304). Remaining: the macOS Seatbelt sandbox still needs design + a Mac; on macOS/Windows the index runs in poll mode. Formerly: no host here. Operator: a remote with Actions (matrix ready) or local runs on a Mac and a Windows PC. macOS Seatbelt sandbox needs a Mac to verify before it can be enabled.
 6. ~~DEPS-REAL-REGISTRY authorization~~ — origins approved 2026-12-09; no real package provisioned (not needed). Formerly: external package sources not authorized. Operator: approve (or not) `https://pypi.org/simple` + `https://files.pythonhosted.org` and `https://registry.npmjs.org` as origins; then `python -m agent_harness.capabilities lock-pypi …`, review, set `approved`/`policy.online` in the catalog.
 7. REQ-PERF — p50 accepted provisionally. p95 median +9.05 % but 2 of 8 runs above 10 %: maintainer to state whether the rule applies to the median of runs.
 8. ~~LSP-VSCODE~~ — resolved: `PYTHONPATH=src .venv/bin/python ide/vscode/host/run_host.py` (real extension host). Remaining manual check: the webview panel's Run flow with a real provider.
