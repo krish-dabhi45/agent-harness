@@ -144,7 +144,7 @@ def load_catalog(path,root):
     st=path.stat()
     if st.st_size>256_000: raise ValueError('catalog too large')
     if os.name!='nt' and (st.st_mode&0o002 or st.st_uid!=os.getuid()): raise ValueError('capability catalog must be owned by the operator and not world-writable')
-    raw=json.loads(path.read_text())
+    raw=json.loads(path.read_text(encoding='utf-8'))
     if not isinstance(raw,dict): raise ValueError('invalid capability catalog')
     if raw.get('version')==2: caps,tools,policy=raw.get('capabilities'),raw.get('tools'),raw.get('policy',{})
     else: caps,tools,policy={k:[k] for k in raw},{k:_legacy(k,v) for k,v in raw.items()},{}
@@ -210,7 +210,7 @@ class CapabilityResolver:
         return next((c for c,ids in self.capabilities.items() if any(self.tools[i].executable==name for i in ids)),None)
 
     def env(self):
-        return base_env('PATH','LANG','LC_ALL','TMPDIR')|{'HOME':str(self.cache),'PYTHONNOUSERSITE':'1','PIP_CONFIG_FILE':os.devnull,'PYTHONDONTWRITEBYTECODE':'1'}
+        return base_env('PATH','LANG','LC_ALL','TMPDIR')|{'PYTHONNOUSERSITE':'1','PIP_CONFIG_FILE':os.devnull,'PYTHONDONTWRITEBYTECODE':'1'}
 
     def runtime(self,install):
         if install not in self._rt:
@@ -233,8 +233,10 @@ class CapabilityResolver:
 
     async def _exec(self,argv,cwd,paths,timeout):
         if self.executor is None or self.executor.mode=='trusted-local':
-            try: return await subprocess_run(argv,cwd,timeout,self.env())
-            except FileNotFoundError: return Result(False,f'Executable missing: {argv[0]}',code='DEPENDENCY_MISSING')
+            # Throwaway HOME: tools on PATH (seen: rustup proxies on CI images) write dotfiles there, never into the cache.
+            with tempfile.TemporaryDirectory(prefix='harness-home-') as home:
+                try: return await subprocess_run(argv,cwd,timeout,self.env()|{'HOME':home})
+                except FileNotFoundError: return Result(False,f'Executable missing: {argv[0]}',code='DEPENDENCY_MISSING')
         await self.executor.verified()
         return await self.executor.derive(cwd,paths).run(argv,timeout)
 
@@ -284,7 +286,7 @@ class CapabilityResolver:
         return None
 
     def _verify(self,d):
-        try: m=json.loads((d/'ready.json').read_text())
+        try: m=json.loads((d/'ready.json').read_text(encoding='utf-8'))
         except (OSError,ValueError): return False,'unreadable ready manifest'
         if m.get('key')!=d.name: return False,'manifest key mismatch'
         seen=_scan(d)
@@ -292,7 +294,7 @@ class CapabilityResolver:
         return (False,f'{len(bad)} file(s) differ from the published manifest, e.g. {bad[0]}') if bad else (True,'')
 
     def _ready(self,d):
-        m=json.loads((d/'ready.json').read_text()); return m['argv'],tuple(m['paths'])
+        m=json.loads((d/'ready.json').read_text(encoding='utf-8')); return m['argv'],tuple(m['paths'])
 
     @contextlib.asynccontextmanager
     async def _lock(self,key,timeout=600):
@@ -422,7 +424,7 @@ class CapabilityResolver:
                 if 'ENOTCACHED' in r.text: raise ProvisionError('VERIFICATION_FAILED','Dependency closure incomplete: npm needed a package the approved lock does not list')
                 raise ProvisionError('VERIFICATION_FAILED','npm installation failed: '+r.text[-1500:])
             pkg=tool/'node_modules'/t.package['name']
-            meta=json.loads((pkg/'package.json').read_text())
+            meta=json.loads((pkg/'package.json').read_text(encoding='utf-8'))
             if (meta.get('name'),meta.get('version'))!=(t.package['name'],t.package['version']): raise ProvisionError('VERIFICATION_FAILED','installed package identity does not match the catalog')
             bins={meta['name'].split('/')[-1]:meta['bin']} if isinstance(meta.get('bin'),str) else meta.get('bin') or {}
             js=(pkg/bins[t.executable]).resolve() if t.executable in bins else None
@@ -567,7 +569,7 @@ async def lock_pypi(requirements,index_url,timeout=600):
                                 '--disable-pip-version-check','--quiet','--index-url',index_url,'--report',str(report),*requirements],tmp,timeout,
                                base_env('PATH','LANG','LC_ALL')|{'HOME':tmp,'PIP_CONFIG_FILE':os.devnull})
         if not r.ok: raise ProvisionError('PACKAGE_UNAVAILABLE' if 'No matching distribution' in r.text else 'NETWORK_ERROR',r.text[-1500:],'DISCOVER')
-        data=json.loads(report.read_text())
+        data=json.loads(report.read_text(encoding='utf-8'))
     artifacts=[]; requested=None
     for it in data['install']:
         info=it['download_info']; md=it['metadata']; h=info.get('archive_info',{}).get('hashes',{}).get('sha256')
@@ -585,7 +587,7 @@ async def lock_npm(spec,registry,timeout=600):
         r=await subprocess_run([rt['node'],rt['npm'],'install','--package-lock-only','--ignore-scripts','--no-audit','--no-fund','--no-update-notifier','--registry',registry,
                                 '--cache',str(Path(tmp)/'cache'),'--userconfig',str(Path(tmp)/'npmrc'),'--globalconfig',os.devnull,spec],tmp,timeout,base_env('PATH','LANG','LC_ALL')|{'HOME':tmp})
         if not r.ok: raise ProvisionError('PACKAGE_UNAVAILABLE' if 'E404' in r.text or 'ETARGET' in r.text else 'NETWORK_ERROR',r.text[-1500:],'DISCOVER')
-        lock=json.loads(Path(tmp,'package-lock.json').read_text())
+        lock=json.loads(Path(tmp,'package-lock.json').read_text(encoding='utf-8'))
     root=next(iter(lock['packages']['']['dependencies']))
     import base64
     artifacts=[]

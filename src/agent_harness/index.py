@@ -11,6 +11,7 @@ import ctypes
 import ctypes.util
 import hashlib
 import os
+import posixpath
 import re
 import select
 import sqlite3
@@ -238,7 +239,8 @@ class CodeIndex:
         rels = set()
         for p in paths:
             p = Path(p)
-            if p.is_absolute():
+            if p.drive or p.root:   # also Windows rooted/drive-relative paths, which are not is_absolute()
+                if not p.is_absolute(): continue
                 try: p = p.relative_to(self.root)
                 except ValueError: continue
             rel = p.as_posix()
@@ -498,7 +500,7 @@ def _candidates(rel, target, lang):
         if parts: yield p.as_posix()+'.py'
         yield (p/'__init__.py').as_posix()
     elif target.startswith(('./', '../')):
-        p = os.path.normpath((here/target).as_posix())
+        p = posixpath.normpath((here/target).as_posix())  # index paths are POSIX on every OS
         if p.startswith('..'): return
         yield p
         yield from (p+e for e in JS_EXT)

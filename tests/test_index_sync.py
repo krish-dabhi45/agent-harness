@@ -205,7 +205,7 @@ def test_global_git_excludes_file_matches_git_check_ignore(tmp_path, monkeypatch
     cfg, glob = tmp_path/'gitconfig', tmp_path/'global-ignore'
     monkeypatch.setenv('GIT_CONFIG_GLOBAL', str(cfg)); monkeypatch.setenv('GIT_CONFIG_NOSYSTEM', '1'); monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path/'xdg'))
     if source == 'xdg default': glob = tmp_path/'xdg'/'git'/'ignore'; glob.parent.mkdir(parents=True); cfg.write_text('')
-    else: cfg.write_text(f'[core]\n\texcludesFile = {glob}\n')
+    else: cfg.write_text(f'[core]\n\texcludesFile = {glob.as_posix()}\n')  # backslashes are escapes in git config
     glob.write_text('*.secret.py\nscratch/\n!keep.secret.py\n')
     root, idx = make(tmp_path, {'a.secret.py': 'G = 1\n', 'keep.secret.py': 'K = 1\n', 'scratch/x.py': 'S = 1\n', 'ok.py': 'O = 1\n', '.gitignore': '!scratch/\n'})
     subprocess.run(['git', 'init', '-q', str(root)], check=True)

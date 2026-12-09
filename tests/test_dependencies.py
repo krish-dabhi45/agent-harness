@@ -496,3 +496,13 @@ def test_pep740_checks_cross_check_the_index_and_fail_closed_on_bad_provenance(t
         with pytest.raises(ProvisionError, match='did not verify'): run(verify_pypi_attestations(base+'/simple', a()))
         routes['/simple/tool-name/'] = files(provenance='https://elsewhere.example/prov')
         with pytest.raises(ProvisionError, match='another origin'): run(verify_pypi_attestations(base+'/simple', a()))
+
+@pytest.mark.skipif(not shutil.which('sh'), reason='needs sh')
+def test_tools_get_a_throwaway_home_outside_the_cache(env):
+    ws, art, cache, cat = env
+    smoke = {'argv': ['-c', 'mkdir -p "$HOME/.rustup" && echo ok'], 'output': 'ok'}  # e.g. rustup proxies on CI images
+    F.write_catalog(cat, {'shell': {'install': 'installed', 'executable': 'sh', 'smoke': smoke}}, {'shell.run': ['shell']})
+    res = run(CapabilityResolver(cat, cache, ws).run('shell.run', ['-c', 'mkdir -p "$HOME/.cache" && echo "home=$HOME"']))
+    assert res.ok and 'home=' in res.text
+    home = res.text.split('home=')[1].strip()
+    assert not home.startswith(str(cache)) and not Path(home).exists() and not [p for p in cache.rglob('.*')] if cache.exists() else True
