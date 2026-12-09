@@ -1,0 +1,211 @@
+{
+  "python": "3.12.16",
+  "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43",
+  "node": "v22.21.1",
+  "scope": "local artifacts and MOCK scripted model; no internet, no live model",
+  "mechanisms": {
+    "pngcrop/trusted-local": {
+      "cold_provision_and_run_ms": 3050.0,
+      "stage_ms": {
+        "DOWNLOAD": 0.3,
+        "INSTALL": 2994.6,
+        "SMOKE": 27.9
+      },
+      "warm_resolve_ms": {
+        "p50": 2.665,
+        "p95": 3.433,
+        "n": 50
+      },
+      "cached_run_ms": {
+        "p50": 26.756,
+        "p95": 27.691,
+        "n": 10
+      },
+      "storage": {
+        "artifact_bytes": 3620,
+        "cache_entry_bytes": 27381,
+        "files": 19
+      }
+    },
+    "upper/trusted-local": {
+      "cold_provision_and_run_ms": 370.2,
+      "stage_ms": {
+        "DOWNLOAD": 0.3,
+        "INSTALL": 314.9,
+        "SMOKE": 26.3
+      },
+      "warm_resolve_ms": {
+        "p50": 2.261,
+        "p95": 2.569,
+        "n": 50
+      },
+      "cached_run_ms": {
+        "p50": 26.439,
+        "p95": 27.72,
+        "n": 10
+      },
+      "storage": {
+        "artifact_bytes": 557,
+        "cache_entry_bytes": 2154,
+        "files": 7
+      }
+    },
+    "hello/trusted-local": {
+      "cold_provision_and_run_ms": 3.3,
+      "stage_ms": {
+        "DOWNLOAD": 0.1,
+        "INSTALL": 0.7,
+        "SMOKE": 1.5
+      },
+      "warm_resolve_ms": {
+        "p50": 0.513,
+        "p95": 0.738,
+        "n": 50
+      },
+      "cached_run_ms": {
+        "p50": 1.274,
+        "p95": 1.366,
+        "n": 10
+      },
+      "storage": {
+        "artifact_bytes": 152,
+        "cache_entry_bytes": 447,
+        "files": 1
+      }
+    },
+    "pngcrop/sandbox": {
+      "cold_provision_and_run_ms": 3213.7,
+      "stage_ms": {
+        "DOWNLOAD": 0.2,
+        "INSTALL": 3109.5,
+        "SMOKE": 53.7
+      },
+      "warm_resolve_ms": {
+        "p50": 2.539,
+        "p95": 2.86,
+        "n": 50
+      },
+      "cached_run_ms": {
+        "p50": 54.062,
+        "p95": 58.449,
+        "n": 10
+      },
+      "storage": {
+        "artifact_bytes": 3620,
+        "cache_entry_bytes": 27315,
+        "files": 19
+      }
+    },
+    "upper/sandbox": {
+      "cold_provision_and_run_ms": 578.1,
+      "stage_ms": {
+        "DOWNLOAD": 0.3,
+        "INSTALL": 457.3,
+        "SMOKE": 55.3
+      },
+      "warm_resolve_ms": {
+        "p50": 1.145,
+        "p95": 1.595,
+        "n": 50
+      },
+      "cached_run_ms": {
+        "p50": 54.829,
+        "p95": 68.354,
+        "n": 10
+      },
+      "storage": {
+        "artifact_bytes": 557,
+        "cache_entry_bytes": 2142,
+        "files": 7
+      }
+    },
+    "hello/sandbox": {
+      "cold_provision_and_run_ms": 64.0,
+      "stage_ms": {
+        "DOWNLOAD": 0.2,
+        "INSTALL": 0.8,
+        "SMOKE": 32.3
+      },
+      "warm_resolve_ms": {
+        "p50": 0.651,
+        "p95": 0.871,
+        "n": 50
+      },
+      "cached_run_ms": {
+        "p50": 29.008,
+        "p95": 30.285,
+        "n": 10
+      },
+      "storage": {
+        "artifact_bytes": 152,
+        "cache_entry_bytes": 435,
+        "files": 1
+      }
+    }
+  },
+  "crop_task": {
+    "status": "unverified",
+    "wall_ms": 4302.2,
+    "model_turns": 3,
+    "tool_results": [
+      [
+        "run_command",
+        true,
+        ""
+      ],
+      [
+        "read_image",
+        true,
+        ""
+      ]
+    ],
+    "dependency_failures_shown_to_model": 0,
+    "provisioning_states": [
+      "DISCOVER",
+      "PROBE",
+      "SELECT",
+      "APPROVE",
+      "DOWNLOAD",
+      "VERIFY",
+      "INSTALL",
+      "SMOKE",
+      "READY",
+      "EXECUTE"
+    ]
+  },
+  "crop_task_without_resolver": {
+    "status": "unverified",
+    "wall_ms": 1076.9,
+    "model_turns": 3,
+    "tool_results": [
+      [
+        "run_command",
+        false,
+        "DEPENDENCY_MISSING"
+      ],
+      [
+        "read_image",
+        false,
+        "NOT_FOUND"
+      ]
+    ],
+    "dependency_failures_shown_to_model": 1,
+    "provisioning_states": []
+  },
+  "model_calls": {
+    "dependency_failures_shown_to_model": [
+      0,
+      1
+    ],
+    "note": "with vs without automatic recovery in run_command; each failure shown to a model costs at least one more model call to recover (not measured with a live model)"
+  },
+  "crop_validation": {
+    "validator": "Pillow 12.1.1 via /usr/bin/python3",
+    "size": [
+      16,
+      12
+    ],
+    "format": "PNG",
+    "pixels_match_source_region": true
+  }
+}

@@ -1,5 +1,7 @@
 # Agent Harness 0.2.0 — IDE engineering preview
 
+> **0.3.0.dev0 (in progress):** the CLI now runs through the same Service, policy and workspace lock as the IDE and is **read-only by default** (`--mode edit` to allow writes). New: providers from `OPENAI_BASE_URL`/`ANTHROPIC_BASE_URL` + keys with model discovery (`--list-models`; see `docs/providers.md`), `--max-tokens`, `--execution sandbox` (bubblewrap + seccomp + cgroup limits, no network; ADR-0005), action journal with `--recover`, `--undo` of agent-owned edits, `edit_file`, verifier pinning and repair limits, structured error codes, best-effort secret redaction, `--probe`. Migration notes: `docs/decisions/ADR-0002-shared-service-policy.md`; status and evidence: `PROGRESS.md`; changes: `CHANGELOG.md`. Sections below describe v0.2 unless noted.
+
 Continuation of 0.1.0, not a replacement orchestration framework. Python owns the model loop, tools, persistence, indexing, execution policy and verification. The dependency-free JavaScript code is only a VS Code host/webview bridge. No TypeScript build step, LangChain or provider agent framework.
 
 ## Installation (Linux, local VS Code)
@@ -68,7 +70,7 @@ Manual protocol invocation:
 agent-harness-ide --workspace "$HOME/agent-test-workspace"
 ```
 
-Original CLI remains supported (`agent-harness --help`). New index/provisioning tools are exposed through the IDE service, not the original CLI.
+`agent-harness --help` lists the CLI. Since 0.3.0.dev0 the CLI uses the IDE Service, so both expose the same tools (including index tools) under the same policy.
 
 ## Incremental context index
 

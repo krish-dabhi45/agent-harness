@@ -1,5 +1,12 @@
+"""Model-independent agent runtime."""
 from dataclasses import dataclass, field
 from typing import Any, Protocol, Callable
+
+# Structured tool error codes (plan section 8). Empty code means success or a plain non-zero command exit.
+ERROR_CODES = frozenset({'INVALID_ARGUMENT','NOT_FOUND','DENIED','CONFLICT','DEPENDENCY_MISSING','INSTALL_REQUIRED','RATE_LIMITED',
+    'TIMEOUT','OUTPUT_LIMIT','UNSUPPORTED','NETWORK_BLOCKED','CANCELLED','RECOVERY_REQUIRED','INTERNAL',
+    # Dependency provisioning (plan section 11).
+    'PACKAGE_UNAVAILABLE','INCOMPATIBLE_PLATFORM','NETWORK_ERROR','VERIFICATION_FAILED'})
 
 @dataclass(frozen=True)
 class Call:
@@ -13,6 +20,13 @@ class Result:
     ok: bool
     text: str
     image: dict[str, str] | None = None
+    code: str = ""
+    # File effects actually committed: [{'path','before','after'}] with SHA-256 or 'absent'.
+    mutations: list[dict] = field(default_factory=list)
+    # Typed observation for deduplication, e.g. {'kind':'file_read','path','revision','start','end','output_sha'}.
+    observation: dict | None = None
+    # SHA-256 of the artifact holding the full output (or original image) when one was stored.
+    artifact: str | None = None
 
 @dataclass
 class Turn:
@@ -20,6 +34,10 @@ class Turn:
     text: str = ""
     usage: dict = field(default_factory=dict)
     complete: bool = True
+    # Total tokens billed for this call (input incl. cache + output) from provider usage; None = unknown, never 0.
+    tokens: int | None = None
+    # Size of the request as the model saw it plus output (after any server-side compaction); None = same as tokens.
+    context_tokens: int | None = None
 
 class Provider(Protocol):
     name: str

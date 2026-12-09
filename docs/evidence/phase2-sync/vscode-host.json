@@ -1,0 +1,77 @@
+{
+ "vscode": "1.144.1",
+ "checks": {
+  "definition_utf16": [
+   {
+    "path": "lib.ts",
+    "line": 1,
+    "character": 17
+   }
+  ],
+  "references": [
+   {
+    "path": "app.ts",
+    "line": 1,
+    "character": 10
+   },
+   {
+    "path": "app.ts",
+    "line": 2,
+    "character": 17
+   },
+   {
+    "path": "lib.ts",
+    "line": 1,
+    "character": 17
+   }
+  ],
+  "unsaved_symbols": {
+   "version": 2,
+   "dirty": true,
+   "names": [
+    "s",
+    "unsavedOnly"
+   ]
+  },
+  "diagnostics_hidden_file": {
+   "count": 0,
+   "note": "file is not shown in an editor; VS Code language extensions often report diagnostics only for visible files, so an empty list is not proof of no errors"
+  },
+  "diagnostics": [
+   {
+    "line": 1,
+    "severity": "error",
+    "source": "ts"
+   }
+  ],
+  "agent_run": {
+   "status": "unverified",
+   "run_id": "a34d25aed504446b9fce11fa5f4abf26",
+   "ide_requests": [
+    {
+     "action": "definition",
+     "path": "app.ts",
+     "line": 2,
+     "character": 17
+    }
+   ],
+   "code_intel_result": {
+    "source": "vscode",
+    "document": {
+     "path": "app.ts",
+     "version": "ide:3",
+     "unsaved_editor_changes": false
+    },
+    "results": [
+     {
+      "path": "lib.ts",
+      "line": 1,
+      "character": 17
+     }
+    ]
+   }
+  }
+ },
+ "ok": true,
+ "exit_code": 0
+}

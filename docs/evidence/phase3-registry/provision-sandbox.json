@@ -1,0 +1,30 @@
+{
+ "pypi": [
+  {
+   "attempt": "first (download + install)",
+   "ok": true,
+   "ms": 4860,
+   "output": "provisioned and verified (pypi)\nexit=0; bytes=37\nCall your main application code here\n"
+  },
+  {
+   "attempt": "second (verified cache)",
+   "ok": true,
+   "ms": 42,
+   "output": "cached capability (pypi)\nexit=0; bytes=37\nCall your main application code here\n"
+  }
+ ],
+ "npm": [
+  {
+   "attempt": "first (download + install)",
+   "ok": true,
+   "ms": 707,
+   "output": "provisioned and verified (npm)\nexit=0; bytes=6\n1.2.3\n"
+  },
+  {
+   "attempt": "second (verified cache)",
+   "ok": true,
+   "ms": 77,
+   "output": "cached capability (npm)\nexit=0; bytes=6\n1.2.3\n"
+  }
+ ]
+}
