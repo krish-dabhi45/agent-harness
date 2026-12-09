@@ -1,0 +1,15 @@
+{
+  "python": "3.13.5",
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "warm_read_100_lines": {
+    "p50_ms": 0.207,
+    "p95_ms": 0.48,
+    "n": 250
+  },
+  "four_read_batch": {
+    "p50_ms": 1.138,
+    "p95_ms": 1.84,
+    "n": 250
+  },
+  "excludes": "provider, network, SQLite, compilation; synthetic local fixture"
+}

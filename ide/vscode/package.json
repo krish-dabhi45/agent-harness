@@ -1,0 +1,20 @@
+{
+  "name": "agent-harness-preview",
+  "displayName": "Agent Harness Preview",
+  "description": "Python-backed general-purpose engineering agent",
+  "version": "0.2.0",
+  "publisher": "local-harness",
+  "engines": {"vscode": "^1.90.0"},
+  "categories": ["Other"],
+  "main": "./extension.js",
+  "activationEvents": ["onCommand:agentHarness.open"],
+  "capabilities": {"untrustedWorkspaces": {"supported": false}, "virtualWorkspaces": false},
+  "contributes": {
+    "commands": [{"command": "agentHarness.open", "title": "Agent Harness: Open"}],
+    "configuration": {"title": "Agent Harness", "properties": {
+      "agentHarness.python": {"type": "string", "default": "python3", "scope": "machine", "description": "Absolute Python interpreter path containing agent-harness (or python3 on PATH)."},
+      "agentHarness.openaiModel": {"type":"string", "default":"", "scope":"machine"},
+      "agentHarness.anthropicModel": {"type":"string", "default":"", "scope":"machine"}
+    }}
+  }
+}
