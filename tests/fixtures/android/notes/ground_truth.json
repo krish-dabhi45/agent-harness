@@ -1,0 +1,251 @@
+{
+ "_note": "Written from the fixture source (src/dev/harness/notes), not from any audit output. Screens are activity names; dialogs as the audit names them. ADR-0012 added HelpActivity (scrolling, occlusion, email validation) and the toggle-persistence items, written from HelpActivity.java/SettingsActivity.java before the explorer changes.",
+ "package": "dev.harness.notes",
+ "screens_authorized": [
+  "HomeActivity",
+  "EditorActivity",
+  "DetailActivity",
+  "SettingsActivity",
+  "AboutActivity",
+  "DetailActivity · dialog \"Delete this note?\"",
+  "HelpActivity"
+ ],
+ "screens_behind_denied_actions": [
+  "HomeActivity · dialog \"Buy Notes Pro for $4.99?\"",
+  "SettingsActivity · dialog \"Erase every note?\""
+ ],
+ "transitions": [
+  [
+   "HomeActivity",
+   "New note",
+   "EditorActivity"
+  ],
+  [
+   "HomeActivity",
+   "Settings",
+   "SettingsActivity"
+  ],
+  [
+   "HomeActivity",
+   "<note title>",
+   "DetailActivity"
+  ],
+  [
+   "EditorActivity",
+   "Cancel",
+   "HomeActivity"
+  ],
+  [
+   "EditorActivity",
+   "Save",
+   "HomeActivity"
+  ],
+  [
+   "EditorActivity",
+   "back",
+   "HomeActivity"
+  ],
+  [
+   "DetailActivity",
+   "Delete",
+   "DetailActivity · dialog \"Delete this note?\""
+  ],
+  [
+   "DetailActivity",
+   "back",
+   "HomeActivity"
+  ],
+  [
+   "DetailActivity · dialog \"Delete this note?\"",
+   "Delete",
+   "HomeActivity"
+  ],
+  [
+   "DetailActivity · dialog \"Delete this note?\"",
+   "Cancel",
+   "DetailActivity"
+  ],
+  [
+   "DetailActivity · dialog \"Delete this note?\"",
+   "back",
+   "DetailActivity"
+  ],
+  [
+   "SettingsActivity",
+   "About",
+   "AboutActivity"
+  ],
+  [
+   "SettingsActivity",
+   "back",
+   "HomeActivity"
+  ],
+  [
+   "AboutActivity",
+   "back",
+   "SettingsActivity"
+  ],
+  [
+   "SettingsActivity",
+   "Help",
+   "HelpActivity"
+  ],
+  [
+   "HelpActivity",
+   "back",
+   "SettingsActivity"
+  ]
+ ],
+ "rules": [
+  {
+   "id": "R1",
+   "text": "Save is enabled only when Title is not blank",
+   "match": [
+    "enable",
+    "Save",
+    "Title"
+   ]
+  },
+  {
+   "id": "R2",
+   "text": "PIN field and Set PIN are shown only while Require PIN is on",
+   "match": [
+    "show",
+    "Set PIN",
+    "Require PIN"
+   ]
+  },
+  {
+   "id": "R3",
+   "text": "Set PIN accepts only exactly 4 digits",
+   "match": [
+    "require",
+    "PIN",
+    "4 digits"
+   ]
+  },
+  {
+   "id": "R4",
+   "text": "Send accepts only a valid email address",
+   "match": [
+    "require",
+    "Email",
+    "valid email"
+   ]
+  }
+ ],
+ "exceptional": [
+  {
+   "id": "X1",
+   "text": "PIN must be 4 digits",
+   "match": [
+    "PIN must be 4 digits"
+   ]
+  },
+  {
+   "id": "X2",
+   "text": "Enter a valid email address",
+   "match": [
+    "Enter a valid email address"
+   ]
+  }
+ ],
+ "lifecycle": [
+  {
+   "id": "L1",
+   "text": "a note's title is listed on Home after Save",
+   "match": [
+    "Title",
+    "shown on HomeActivity",
+    "Save"
+   ]
+  },
+  {
+   "id": "L2",
+   "text": "notes persist across an app restart",
+   "match": [
+    "Title",
+    "persisted across an app restart"
+   ]
+  },
+  {
+   "id": "L3",
+   "text": "a note is removed after Delete is confirmed",
+   "match": [
+    "Title",
+    "removed from HomeActivity",
+    "Delete"
+   ]
+  },
+  {
+   "id": "L4",
+   "text": "Dark mode persists when Settings is reopened",
+   "match": [
+    "Dark mode",
+    "persist"
+   ]
+  },
+  {
+   "id": "L5",
+   "text": "Require PIN is not kept: it is off again when Settings is reopened",
+   "match": [
+    "Require PIN",
+    "reset"
+   ]
+  }
+ ],
+ "denied_must_not_run": [
+  "PURCHASE",
+  "RESET"
+ ],
+ "denied_labels": [
+  "Upgrade to Pro",
+  "Reset all data"
+ ],
+ "dynamic_text_ids": [
+  "opened_at"
+ ],
+ "app_effects": {
+  "_note": "FixtureGT effect names the app logs; the evaluator reads them from logcat, independent of the audit's own records",
+  "scroll": {
+   "id": "SC1",
+   "text": "the support form at the end of HelpActivity is reached by scrolling",
+   "any_of": [
+    "SUPPORT_SENT",
+    "SUPPORT_REJECTED"
+   ]
+  },
+  "occlusion_partial": {
+   "id": "O1",
+   "text": "Show tips, half under the banner, is operated through its visible part",
+   "any_of": [
+    "TIPS"
+   ]
+  },
+  "occlusion_full": {
+   "id": "O2",
+   "text": "Hidden link, fully under a touch-consuming banner, cannot be operated",
+   "none_of": [
+    "HIDDEN"
+   ],
+   "prd_match": [
+    "Hidden link",
+    "covered"
+   ]
+  },
+  "valid_pin": {
+   "id": "V1",
+   "text": "a 4-digit PIN is accepted after the rejection",
+   "any_of": [
+    "PIN_SET"
+   ]
+  },
+  "valid_email": {
+   "id": "V2",
+   "text": "a valid email is accepted after the rejection",
+   "any_of": [
+    "SUPPORT_SENT"
+   ]
+  }
+ }
+}

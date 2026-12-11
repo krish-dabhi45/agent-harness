@@ -59,3 +59,32 @@ earlier tool outputs; originals stay in the append-only transcript and are retri
 
 Known limit: Ollama's OpenAI-compatible endpoint publishes no limit and silently truncates long prompts instead of
 rejecting them (its runtime window defaults to a few thousand tokens). Set `--context-window` to the server's `num_ctx`.
+
+## Endpoint request limits, reasoning and strict token reservation (ADR-0013)
+
+Operator settings for limits a model list does not publish; saved with the run and refused on resume:
+- `--max-images N` (`max_images`, openai-chat only): at most N image parts per request, history included. Before each
+  request the oldest harness-made tool images are replaced by a reference to their stored original (transcript seq,
+  `history_get`); user-attached images are never replaced, and a task with more attached images than N is refused.
+- `--reasoning-effort V` (`reasoning_effort`, openai-chat only): sent as `reasoning_effort` on every request; values are
+  endpoint-specific. Not set = not sent (server default). Streamed `reasoning_content` is not kept or sent back.
+- `--strict-tokens` (with `--max-tokens`): before each request the harness reserves its input plus its output allowance;
+  a request that cannot fit is not sent (`budget_exhausted`). The input is the provider's count API when the cheap
+  estimate does not fit; Chat Completions servers have no count API, so their reservation is a character estimate,
+  labelled `input_basis: estimate`, and is **not** a guaranteed bound. Any overshoot is recorded as `budget_overshoot`.
+- Usage per kind is summed in `token_breakdown` (`input`, `output`, `reasoning` ⊂ output, `cached` ⊂ input for
+  Chat/Responses; Anthropic cache reads/writes added to input). Kinds a response does not report are counted under
+  `unreported`, never as 0. Chat `total_tokens` above `prompt_tokens + completion_tokens` is billed as the larger.
+
+NVIDIA-hosted `thinkingmachines/inkling-2-small` (API reference read 2026-12-10; nothing run live): Chat Completions at
+`https://integrate.api.nvidia.com/v1`, `max_tokens` 1–131072 including reasoning, `reasoning_effort`
+none/minimal/low/medium/high/xhigh/max (server default high), at most four image parts per request including previous
+messages (HTTP 422 above), context length 1,048,576 tokens, `/v1/models` not documented. Pilot command (operator, local
+shell, after authorizing endpoint use and budget):
+```bash
+read -rsp 'API key: ' OPENAI_API_KEY; echo; export OPENAI_API_KEY
+export OPENAI_BASE_URL=https://integrate.api.nvidia.com/v1
+agent-harness --list-models --provider openai          # step 1: is the exact id listed?
+agent-harness "<task>" --provider openai --model thinkingmachines/inkling-2-small \
+  --context-window 1048576 --max-images 4 --max-tokens 131072 --strict-tokens [--reasoning-effort <value>] [--max-output N]
+```

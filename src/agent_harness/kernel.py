@@ -3,10 +3,14 @@ from dataclasses import asdict
 from pathlib import Path
 from .types import Call, Result
 from .security import redact
-from .providers import ANTHROPIC_COMPACT_MIN, SYSTEM, error_category, is_context_overflow, _total
+from .providers import ANTHROPIC_COMPACT_MIN, SYSTEM, breakdown, error_category, is_context_overflow, _total
+from . import verify as V
 
 # Token estimate when the provider has not measured the text yet: ~3 chars/token errs high (safe side).
 CHARS_PER_TOKEN=3
+# Unmeasured (first) request: system prompt and JSON tool schemas are token-dense. ADR-0014 live (inkling-2-small, 7 text-only
+# first requests): actual/(chars/3) = 1.39-1.43; chars/2 gives 0.93-0.95. A measured margin for that endpoint, not a bound.
+FIRST_CHARS_PER_TOKEN=2
 # Per-image estimate instead of counting base64 bytes (providers bill images by pixels, roughly 1-2k tokens).
 IMAGE_TOKENS=2_000
 COMPACT_AT=0.75     # compaction trigger, fraction of the input budget (plan s.7.2)
@@ -24,44 +28,53 @@ def _chars(obj):
     return len(str(obj))
 
 MAX_VERIFY_INPUT=64_000_000
+# Statuses whose history ends at a complete boundary, so the operator may send a follow-up (ADR-0015).
+# recovery_required too: nothing is replayed; the model sees RECOVERY_REQUIRED results and the operator's message decides.
+FOLLOW_UP=('unverified','checks_passed','paused','cancelled','timeout','failed','incomplete','budget_exhausted','blocked','failed_checks','recovery_required')
 
-def _digest_file(path):
-    h=hashlib.sha256()
-    with open(path,'rb') as f:
-        while block:=f.read(1<<20): h.update(block)
-    return h.hexdigest()
 
 class Kernel:
-    def __init__(self,provider,tools,state,*,max_turns=20,max_calls=100,max_seconds=600,max_history_bytes=8_000_000,max_repairs=3,max_tokens=None,context=None,emit=lambda *_:None):
+    def __init__(self,provider,tools,state,*,max_turns=20,max_calls=100,max_seconds=600,max_history_bytes=8_000_000,max_repairs=3,max_tokens=None,strict_tokens=False,context=None,emit=lambda *_:None):
         self.provider,self.tools,self.state=provider,tools,state
         self.max_turns,self.max_calls,self.max_seconds,self.max_history_bytes,self.max_repairs,self.max_tokens=max_turns,max_calls,max_seconds,max_history_bytes,max_repairs,max_tokens
+        # K07 strict: reserve each request's input (provider count, else labelled estimate) plus its output allowance before sending.
+        self.strict_tokens=strict_tokens
         # {'window','max_output','source'}: model limits resolved by the service (endpoint list, operator, or assumed).
         self.context=context
         self.output=emit
-    def _verify_inputs(self,verify):
-        # Pin every argv element that names an existing file so the agent cannot edit the check it is judged by.
-        # shortcut: directories (e.g. pytest discovery of workspace tests) are not pinned; protect them via an outside-workspace verifier.
+        # ADR-0015: operator steering; when it returns True the run pauses at the next safe boundary (between turns).
+        self.interrupt=None
+    def _verify_inputs(self,verify,protect=()):
+        """Pin what the agent is judged by: every verifier argv element naming an existing file or directory, and every
+        operator-protected path (absent ones too: creating them later is a change). The workspace root and its ancestors
+        are never pinned from argv (that would forbid all work); protect a narrower path instead."""
         pinned={}
         for arg in verify or ():
             p=self._arg_path(arg)
             try:
-                if p.is_file() and p.stat().st_size<=MAX_VERIFY_INPUT: pinned[arg]=_digest_file(p)
-            except OSError: pass
+                if (p.is_file() and p.stat().st_size<=MAX_VERIFY_INPUT) or (p.is_dir() and not self.tools.root.is_relative_to(p.resolve())): pinned[arg]=V.digest(p)
+            except (OSError,ValueError): pass  # an unreadable or oversized argv directory is not a protected input; protect explicitly
+        for arg in protect: pinned[arg]=V.digest(self._arg_path(arg))
         return pinned
+    def _protected_paths(self,data):
+        """Workspace paths file tools must not write in this run: the operator-protected ones. Verifier argv inputs stay
+        detect-only (ADR-0003): changing them blocks the run at verification."""
+        root=self.tools.root
+        return tuple(p for p in (self._arg_path(a).resolve() for a in data.get('protect',())) if p.is_relative_to(root) and p!=root)
     def _arg_path(self,arg): return Path(arg) if Path(arg).is_absolute() else self.tools.root/arg
     def _changed_inputs(self,pinned):
         changed=[]
         for arg,digest in pinned.items():
-            try: same=_digest_file(self._arg_path(arg))==digest
+            try: same=V.digest(self._arg_path(arg))==digest
             except OSError: same=False
             if not same: changed.append(arg)
         return changed
-    def create(self,task,images=(),verify=None):
+    def create(self,task,images=(),verify=None,protect=(),allow_skips=False,verify_tests=False):
         rid=uuid.uuid4().hex
         self.state.create(rid,{'provider':self.provider.name,'model':self.provider.model,'root':str(self.tools.root),'task':task,
             'history':self.provider.start(task,images),'turns':0,'calls':0,'verify':verify,'executor':self.tools.executor.mode,'image':self.tools.executor.image,'usage':[],
-            'policy':self.tools.policy(),'verify_inputs':self._verify_inputs(verify),'endpoint':getattr(self.provider,'endpoint',None),'tokens_used':0,'context':self.context,
-            'budgets':{'max_turns':self.max_turns,'max_calls':self.max_calls,'max_seconds':self.max_seconds,'max_repairs':self.max_repairs,'max_tokens':self.max_tokens}})
+            'policy':self.tools.policy(),'verify_inputs':self._verify_inputs(verify,protect),'protect':list(protect),'allow_skips':allow_skips,'verify_tests':verify_tests,'endpoint':getattr(self.provider,'endpoint',None),'tokens_used':0,'context':self.context,
+            'budgets':{'max_turns':self.max_turns,'max_calls':self.max_calls,'max_seconds':self.max_seconds,'max_repairs':self.max_repairs,'max_tokens':self.max_tokens,'strict_tokens':self.strict_tokens}})
         return rid
     def _check_config(self,data):
         if (data['provider'],data['model'],data['root'])!=(self.provider.name,self.provider.model,str(self.tools.root)): raise ValueError('checkpoint configuration mismatch')
@@ -76,7 +89,8 @@ class Kernel:
         for a in self.state.actions(rid,'INTENT'):
             if a['turn']!=turn: continue
             st=self.tools.reconcile(a); calls.append(Call(a['call_id'],a['name'],{}))
-            if st=='APPLIED': r=Result(True,'Interrupted after the change was applied (verified by content hash).',mutations=[{'path':a['path'],'before':a['before'],'after':a['after']}])
+            if st=='APPLIED': r=Result(True,'Interrupted after the change was applied (verified by content hash).',
+                mutations=json.loads(a['path']) if a['effect']=='file_patch' else [{'path':a['path'],'before':a['before'],'after':a['after']}])
             elif st=='UNKNOWN': r=Result(False,'Interrupted; effect unknown.',code='RECOVERY_REQUIRED'); unknown+=1
             else: r=Result(False,'Interrupted before a result was recorded; '+('no effect.' if st=='NO_EFFECT' else 'change was not applied.')+' Re-read and repeat if still needed.',code='CANCELLED')
             results.append(r); outcomes.append((a['call_id'],st,r.ok,r.code,r.mutations))
@@ -92,12 +106,26 @@ class Kernel:
             data['reason']='recovered: interrupted while waiting for the model; resumable'
             self.state.save(rid,'paused',data); return 'paused',data
         calls,results,outcomes,unknown=self._reconcile(rid,data['turns'])
-        if unknown:
-            data['reason']=f'{unknown} interrupted action(s) with unknown effect; inspect the workspace and journal; start a new run'
-            self.state.record_results(rid,data['turns'],outcomes,'recovery_required',data); return 'recovery_required',data
         self.provider.add_results(data['history'],calls,results); data['calls']+=len(results)
+        if unknown:
+            data['reason']=f'{unknown} interrupted action(s) with unknown effect; inspect the workspace and journal before continuing (nothing is replayed)'
+            self.state.record_results(rid,data['turns'],outcomes,'recovery_required',data); return 'recovery_required',data
         data['reason']='recovered: interrupted actions reconciled by content hash; resumable'
         self.state.record_results(rid,data['turns'],outcomes,'paused',data); return 'paused',data
+    def follow_up(self,rid,text,images=()):
+        """ADR-0015: the operator's next message in the same conversation, appended to the persisted history. Turn, call,
+        token and repair budgets apply per message (the segment starting here); usage stays cumulative in the run."""
+        status,data=self.state.load(rid)
+        if status not in FOLLOW_UP: raise ValueError(f'run status {status}; a follow-up needs a finished or paused run'+(' (run --recover first)' if status in ('running','executing') else ''))
+        if data.get('pending_approval'): raise ValueError('run awaits an operator approval decision; approve or deny it first')
+        self._check_config(data)
+        err=self.provider.pairs_error(data['history']) if hasattr(self.provider,'pairs_error') else None
+        if err: raise ValueError(f'run history is not continuable ({err}); start a new conversation')
+        data['history'].extend(self.provider.start(text,images)); data['operator_note']=text
+        data['segment']={'turns':data['turns'],'calls':data['calls'],'tokens':data.get('tokens_used',0),'messages':data.get('segment',{}).get('messages',1)+1}
+        for k in ('verify_failures','budget_overshoot','reservation','code'): data.pop(k,None)
+        self.state.save(rid,'paused',data); self.state.event(rid,'operator_message',{'chars':len(text),'images':len(images)})
+        return data
     @staticmethod
     def _pinned(data):
         """Protected context restated to the model after provider-side compaction: the task and latest operator message, verbatim."""
@@ -107,7 +135,7 @@ class Kernel:
         # Unmeasured requests also carry the system prompt and tool schemas.
         vis=self.provider.visible(data['history']) if hasattr(self.provider,'visible') else data['history']
         a=data.get('ctx_anchor'); now=_chars(vis)
-        return a['tokens']+max(0,now-a['chars'])//CHARS_PER_TOKEN if a else (now+len(SYSTEM)+_chars(self.tools.specs))//CHARS_PER_TOKEN
+        return a['tokens']+max(0,now-a['chars'])//CHARS_PER_TOKEN if a else (now+len(SYSTEM)+_chars(self.tools.specs))//FIRST_CHARS_PER_TOKEN
     async def _count(self,data):
         """(tokens, 'exact'|'estimate'): the provider's token-count API when it has one, else the estimate."""
         count=getattr(self.provider,'count_tokens',None)
@@ -141,25 +169,52 @@ class Kernel:
         chosen={}; est=self._estimate(data)
         for pos,ids in cands:
             if est<=target: break
-            seq=seqs[pos][0]
-            chosen[pos]=f'[pruned by harness to fit the context window: original is transcript seq {seq} (tool call {", ".join(ids)}); history_get(seq={seq}) returns it exactly]'
+            chosen[pos]=self._placeholder(seqs,pos,ids,'pruned by harness to fit the context window')
             est-=max(0,_chars(history[pos])-len(chosen[pos]))//CHARS_PER_TOKEN
+        return self._publish(rid,data,chosen,emit,'prune')
+    @staticmethod
+    def _placeholder(seqs,pos,ids,why):
+        seq=seqs[pos][0]
+        return f'[{why}: original is transcript seq {seq} (tool call {", ".join(ids)}); history_get(seq={seq}) returns it exactly]'
+    def _publish(self,rid,data,chosen,emit,mode):
+        """Replace the chosen positions with their placeholders as a new context generation; returns the count (0 = refused)."""
         if not chosen: return 0
+        p=self.provider; history=data['history']
         new=p.prune(history,chosen)
         # Contract check before publishing: only chosen positions changed, tool call/result pairing intact.
         err=None if len(new)==len(history) and all(new[i] is history[i] for i in range(len(new)) if i not in chosen) else 'pruning changed unselected items'
         if not err and (e:=p.pairs_error(new)) and e!=p.pairs_error(history): err=e
-        if err: emit('compaction_failed',{'mode':'prune','error':err}); return 0
+        if err: emit('compaction_failed',{'mode':mode,'error':err}); return 0
         self.state.rewrite_context(rid,data,new,list(range(len(new))),'running')
         self._anchor(data,None)
         return len(chosen)
+    def _limit_images(self,rid,data,cap,emit):
+        """Endpoint cap on image parts per request, history included: the oldest harness-made tool images are replaced by
+        references to their stored originals. User-attached images are never replaced. None, or why the request is not sent."""
+        p=self.provider; found=p.images(data['history'])
+        excess=len(found)-cap
+        if excess<=0: return None
+        user=sum(1 for _,cid in found if cid is None)
+        if user>cap: return f'{user} user-attached images exceed the endpoint limit of {cap} images per request; they are not dropped'
+        if self.state.actions(rid,'INTENT'): return 'unresolved tool actions; images are not replaced across them'
+        seqs=self.state.context_seqs(rid,data['ctx']['gen']); chosen={}
+        for pos,cid in found:  # transcript order: oldest first
+            if excess<=0: break
+            if cid is None or pos in chosen: continue
+            chosen[pos]=self._placeholder(seqs,pos,[cid],f'image replaced by harness: the endpoint accepts at most {cap} images per request')
+            excess-=sum(1 for q,_ in found if q==pos)
+        if excess>0 or not self._publish(rid,data,chosen,emit,'image_limit'): return f'cannot reduce the request to the endpoint limit of {cap} images'
+        emit('image_limit',{'cap':cap,'replaced':len(chosen),'images':len(found)-len(chosen)})
+        return None
     async def _fit(self,rid,data,emit):
         """Make the next request fit the model's input budget. None, or a CONTEXT_BUDGET_EXHAUSTED reason."""
         ctx=data.get('context'); p=self.provider
         if hasattr(p,'pinned'): p.pinned=self._pinned(data)
         if hasattr(p,'cache_key'): p.cache_key=rid
         if hasattr(p,'native_floor'): p.native_floor=data.get('ctx',{}).get('floor',0)
+        if hasattr(p,'reasoning_effort'): p.reasoning_effort=(ctx or {}).get('reasoning_effort')
         if not ctx: return None
+        if ctx.get('max_images') is not None and (why:=self._limit_images(rid,data,ctx['max_images'],emit)): return why
         out=getattr(p,'max_output',None) or 0
         budget=ctx['window']-out-int(ctx['window']*SAFETY)
         if budget<=0: return f'{EXHAUSTED}: max output {out} leaves no input room in a {ctx["window"]}-token window'
@@ -204,7 +259,7 @@ class Kernel:
         if status not in ('ready','paused'): raise RuntimeError(f'Run status {status}; refusing to replay potentially mutating operations.')
         self._check_config(data)
         limits=data.get('budgets') or {}
-        max_turns,max_calls,max_seconds,max_repairs,max_tokens=(limits.get(k,getattr(self,k)) for k in ('max_turns','max_calls','max_seconds','max_repairs','max_tokens'))
+        max_turns,max_calls,max_seconds,max_repairs,max_tokens,strict=(limits.get(k,getattr(self,k)) for k in ('max_turns','max_calls','max_seconds','max_repairs','max_tokens','strict_tokens'))
         output_cap=getattr(self.provider,'max_output',None)
         ctx=data.get('context')
         if ctx and ctx.get('max_output') and output_cap: output_cap=min(output_cap,ctx['max_output'])
@@ -216,10 +271,15 @@ class Kernel:
             data['reason']=reason
             if reason.startswith(EXHAUSTED): data['code']=EXHAUSTED
             self.state.save(rid,status,data); emit('status',{'status':status,'reason':reason}); return status,data
+        def unknown_request():
+            # The request was sent (or may have been) and no usage came back: counted as unknown, never as 0 tokens.
+            if data.pop('inflight',None) is not None: data['tokens_unknown_requests']=data.get('tokens_unknown_requests',0)+1
         def settle(status,reason):
             # Interrupted mid-batch: record what actually happened to each pending action before reporting.
-            _,_,outcomes,unknown=self._reconcile(rid,data['turns'])
+            calls,results,outcomes,unknown=self._reconcile(rid,data['turns'])
             if outcomes:
+                # Results recorded in the history too, so the conversation can continue (unknown effects still block that).
+                self.provider.add_results(data['history'],calls,results); data['calls']+=len(results)
                 data['reason']=reason if not unknown else f'{reason}; {unknown} action(s) with unknown effect'
                 self.state.record_results(rid,data['turns'],outcomes,'recovery_required' if unknown else status,data)
                 status='recovery_required' if unknown else status
@@ -229,15 +289,65 @@ class Kernel:
         data.pop('code',None)
         # The run's own transcript and artifacts back history_* tools and full-output storage.
         self.tools.artifacts=self.state.artifacts; self.tools.history_source=(self.state,rid,data)
-        start_turns=data['turns']
+        self.tools.protected=self._protected_paths(data)
+        # Q03: verification inputs are read-only inside sandboxed commands, so even a temporary change is impossible there.
+        root=self.tools.root
+        self.tools.executor.protected=tuple(p for p in (self._arg_path(a).resolve() for a in data.get('verify_inputs',{})) if p.is_relative_to(root) and p!=root)
+        if data['verify'] and 'baseline' not in data and self.tools.executor.mode!='disabled':
+            # Q04: the check as found, before any agent change, so remaining failures can be classified as pre-existing or introduced.
+            b=await self.tools.executor.run(data['verify'],120)
+            data['baseline']={'ok':b.ok,'counts':V.counts(b.text),'failing':V.failing(b.text)}
+            self.state.save(rid,'running',data); emit('verification_baseline',data['baseline'])
+        start_turns=data['turns']; seg=data.get('segment') or {}
+        def skip(calls,why):
+            # Calls the run stops before executing still get results, so the history stays continuable (ADR-0015).
+            if calls: self.provider.add_results(data['history'],calls,[Result(False,f'Not executed: {why}.',code='CANCELLED') for _ in calls])
+        def loop_guard(calls,results):
+            # ADR-0015 (live): a model repeated one identical call dozens of times. When an identical call returns
+            # the same output a third time, its result is replaced by a short note, so the loop stops costing context.
+            seen=data.setdefault('repeat_calls',{})
+            if any(r.mutations for r in results): seen.clear()  # the agent changed files: repeating a command is new work
+            for i,(c,r) in enumerate(zip(calls,results)):
+                if c.name.startswith('device_') or r.image or r.code=='DENIED': continue  # observations (screens, images) are never replaced
+                k=hashlib.sha256(json.dumps([c.name,c.arguments],sort_keys=True).encode()).hexdigest()[:16]  # across follow-ups too: a cycle can span them
+                out=hashlib.sha256(f'{r.ok}{r.code}{r.text}'.encode()).hexdigest()[:16]
+                n=seen[k][1]+1 if k in seen and seen[k][0]==out else 1; seen[k]=[out,n]
+                if n>=3: results[i]=Result(r.ok,f'Same output as the previous {n-1} identical {c.name} calls in this message (shown earlier; history_read can retrieve it). Repeating it changes nothing: change the arguments (for web_fetch: find or offset) or take a different step.',code='CONFLICT',mutations=r.mutations)
+        async def execute(calls,deny=()):
+            """One journaled tool batch; calls the operator denied get DENIED results and never run. Returns a stop, or None."""
+            self.state.record_intents(rid,data['turns'],[self.tools.intent(c) for c in calls],data)
+            ran=iter(await self.tools.batch([c for c in calls if c.id not in deny],emit))
+            results=[Result(False,'The operator denied this call; it was not executed.',code='DENIED') if c.id in deny else next(ran) for c in calls]
+            loop_guard(calls,results)
+            self.provider.add_results(data['history'],calls,results); data['calls']+=len(results)
+            self.state.record_results(rid,data['turns'],[(c.id,'RESULT_COMMITTED',r.ok,r.code,r.mutations,r.observation,r.artifact) for c,r in zip(calls,results,strict=True)],'running',data)
+            # Q03: checked after every batch, so a change later restored before finishing is still caught.
+            changed=self._changed_inputs(data.get('verify_inputs',{}))
+            if changed: return finish('blocked',f'verifier input changed during the run (turn {data["turns"]}): '+', '.join(changed)[:300]+'; refusing to continue with a modified check')
+            return None
         try:
             async with asyncio.timeout(max_seconds):
-                while data['turns']<max_turns:
+                if (pending:=data.get('pending_approval')):
+                    # Q07: the batch the model asked for is executed exactly as recorded, after the operator's decision.
+                    # ADR-0015: one decision for the batch ('approve'/'deny') or one per gated call ({call id: decision}).
+                    decision=data.get('approval'); gated_ids=[c['id'] for c in pending['calls'] if c['gated']]
+                    per=decision if isinstance(decision,dict) else dict.fromkeys(gated_ids,decision)
+                    if sorted(per)!=sorted(gated_ids) or any(v not in ('approve','deny') for v in per.values()):
+                        data['code']='APPROVAL_REQUIRED'; return finish('paused',pending['reason'])
+                    if any(hashlib.sha256(json.dumps(c['arguments'],sort_keys=True).encode()).hexdigest()!=c['args_sha256'] for c in pending['calls']):
+                        return finish('blocked','pending approval arguments changed after the request was recorded; nothing executed')
+                    del data['pending_approval'],data['approval']
+                    self.state.event(rid,'approval',{'id':pending.get('id'),'turn':pending['turn'],'decisions':per})
+                    calls=[Call(c['id'],c['name'],c['arguments']) for c in pending['calls']]
+                    if (stop:=await execute(calls,{i for i,v in per.items() if v=='deny'})): return stop
+                while data['turns']-seg.get('turns',0)<max_turns:
+                    if self.interrupt and data['turns']>start_turns and self.interrupt():
+                        return finish('paused','operator message received; paused at a safe checkpoint')
                     if pause_after_turns is not None and data['turns']-start_turns>=pause_after_turns:
                         return finish('paused','safe checkpoint after completed tool results or verification feedback')
                     if len(json.dumps(data['history'],ensure_ascii=False).encode())>self.max_history_bytes: return finish('budget_exhausted','history byte budget (transport limit) exceeded by the active context')
                     if max_tokens is not None:
-                        remaining=max_tokens-data.get('tokens_used',0)
+                        remaining=max_tokens-(data.get('tokens_used',0)-seg.get('tokens',0))
                         if remaining<=0: return finish('budget_exhausted',f'token budget of {max_tokens} reached')
                         # Output can never exceed what is left; input of this one request may still overshoot (reported).
                         if output_cap: self.provider.max_output=min(output_cap,remaining)
@@ -245,55 +355,103 @@ class Kernel:
                     blocker=await self._fit(rid,data,emit)
                     # Durable, resumable stop: never send a request known not to fit, never drop protected context.
                     if blocker: return finish('paused',blocker)
+                    if max_tokens is not None and strict:
+                        # The input is reserved from the provider's count API when the cheap estimate says it may not fit;
+                        # 'estimate' (character heuristic) is not a guaranteed bound, and the basis is recorded as such.
+                        # 'guaranteed' dispatches only with a provider count (no tokenizer is assumed for any model).
+                        need,how=await self._count(data) if strict=='guaranteed' else (self._estimate(data),'estimate')
+                        if strict=='guaranteed' and how!='exact':
+                            return finish('blocked','guaranteed token budget: this endpoint offers no input-token count, so there is no defensible upper bound for the next request; not sent (use --strict-tokens for an estimated reservation)')
+                        if need>=remaining and how!='exact': need,how=await self._count(data)
+                        if need>=remaining: return finish('budget_exhausted',f'token budget: the next request needs ~{need} input tokens ({how}) and {remaining} of {max_tokens} remain; not sent')
+                        self.provider.max_output=min(getattr(self.provider,'max_output',None) or remaining-need,remaining-need)
+                        data['reservation']={'turn':data['turns'],'input':need,'input_basis':how,'output':self.provider.max_output,'remaining':remaining}
+                    vis=self.provider.visible(data['history']) if hasattr(self.provider,'visible') else data['history']
+                    estimate,chars_estimate=self._estimate(data),(_chars(vis)+len(SYSTEM)+_chars(self.tools.specs))//CHARS_PER_TOKEN
+                    data['inflight']=data['turns']  # a request in flight when the run stops has unknown usage
                     self.state.save(rid,'running',data)
                     start=time.perf_counter()
                     try: turn=await self.provider.turn(data['history'],self.tools.specs,emit)
                     except Exception as exc:
                         if not is_context_overflow(exc): raise
+                        unknown_request()
                         # One compact-and-retry per request; the window learned from the rejection is kept for this run.
                         if data.get('overflow_retry'): return finish('paused',f'{EXHAUSTED}: provider rejected the request as too long again after compacting')
                         est=self._estimate(data); data['overflow_retry']=True
                         ctx=data['context']={'window':min(ctx['window'],est) if ctx else est,'max_output':(ctx or {}).get('max_output'),'source':'observed_overflow'}
                         emit('context_overflow',{'estimated_tokens':est,'window':ctx['window']})
                         continue
-                    data.pop('overflow_retry',None)
+                    data.pop('overflow_retry',None); data.pop('inflight',None)
+                    # Estimate versus provider-reported input, per request (K07 measurement; no content recorded).
+                    data.setdefault('requests',[]).append({'turn':data['turns'],'estimate':estimate,'chars_estimate':chars_estimate,'input':breakdown(turn.usage)['input'],'tokens':turn.tokens,
+                        'ms':round((time.perf_counter()-start)*1000,1),**turn.meta})
                     self._anchor(data,turn.context_tokens if turn.context_tokens is not None else turn.tokens)
                     data['turns']+=1; data['usage'].append(turn.usage); data['last_text']=turn.text
                     if turn.tokens is None: data['tokens_unknown_turns']=data.get('tokens_unknown_turns',0)+1
                     else: data['tokens_used']=data.get('tokens_used',0)+turn.tokens
-                    emit('model_turn',{'ms':round((time.perf_counter()-start)*1000,3),'usage':turn.usage,'tokens':turn.tokens,'tokens_used':data.get('tokens_used',0),'calls':len(turn.calls)})
-                    if turn.tokens is None and max_tokens is not None: return finish('blocked','provider reported no token usage; the token budget cannot be enforced')
-                    if not turn.complete: return finish('incomplete','provider did not complete the response; no partial tool execution')
+                    # Per-kind totals; a kind the response did not report is counted as unreported, never as 0.
+                    tb=data.setdefault('token_breakdown',{'input':0,'output':0,'reasoning':0,'cached':0,'unreported':{}})
+                    for k,v in breakdown(turn.usage).items():
+                        if v is None: tb['unreported'][k]=tb['unreported'].get(k,0)+1
+                        else: tb[k]+=v
+                    if max_tokens is not None and data.get('tokens_used',0)-seg.get('tokens',0)>max_tokens: data['budget_overshoot']=data['tokens_used']-seg.get('tokens',0)-max_tokens
+                    emit('model_turn',{'ms':round((time.perf_counter()-start)*1000,3),'usage':turn.usage,'tokens':turn.tokens,'tokens_used':data.get('tokens_used',0),'calls':len(turn.calls),
+                                       **({'reservation':data['reservation']} if max_tokens is not None and strict else {})})
+                    if turn.tokens is None and max_tokens is not None: skip(turn.calls,'token usage not reported'); return finish('blocked','provider reported no token usage; the token budget cannot be enforced')
+                    if not turn.complete:
+                        skip(turn.calls,'the response was incomplete')
+                        cut=turn.meta.get('finish_reason')=='length'
+                        return finish('incomplete',f'response cut off at the output limit (max_tokens {turn.meta.get("max_tokens")}, reasoning included); raise --max-output' if cut
+                                      else 'provider did not complete the response; no partial tool execution')
                     if not turn.calls:
-                        if not data['verify']: return finish('unverified','model finished; no operator-defined verifier')
                         changed=self._changed_inputs(data.get('verify_inputs',{}))
                         if changed: return finish('blocked','verifier input changed since run creation: '+', '.join(changed)[:300]+'; refusing to run a modified check')
+                        if not data['verify']: return finish('unverified','model finished; no operator-defined verifier')
                         self.state.save(rid,'verifying',data)
                         r=await self.tools.executor.run(data['verify'],120)
                         r.text,_=redact(r.text)
                         r.text,r.artifact=self.tools.preview(r.text)  # full output stored before the preview is used
                         data['verification']=asdict(r)
-                        emit('verification',{'ok':r.ok,'output':r.text})
-                        if r.ok: return finish('checks_passed','operator-defined command exited successfully; not proof of complete task correctness')
-                        failures=data.setdefault('verify_failures',[]); failures.append(hashlib.sha256(r.text.encode()).hexdigest())
-                        if len(failures)>=2 and failures[-1]==failures[-2]: return finish('blocked','identical verification failure twice; repair is not making progress')
-                        if len(failures)>max_repairs: return finish('failed_checks',f'verification still failing after {max_repairs} repair attempts')
+                        n=V.counts(r.text); data['verification']['counts']=n
+                        # Q03: an exit status of 0 is not a pass when the runner reports no tests, or skips the operator did not allow.
+                        problem=None if not r.ok else 'the verifier exited 0 but ran no tests' if n and n['total']==0 else \
+                            f'{n["skipped"]} test(s) skipped; this run does not allow skipped tests' if n and n['skipped'] and not data.get('allow_skips') else \
+                            'the verifier exited 0 but printed no recognizable test results; this run requires test results (exit status alone is a build-only check)' if n is None and data.get('verify_tests') else None
+                        passed=r.ok and not problem
+                        emit('verification',{'ok':passed,'output':r.text,'counts':n,'problem':problem})
+                        if passed: return finish('checks_passed',f'operator-defined check passed ({n["passed"]} passed, {n["skipped"]} skipped)' if n else
+                                                 'operator-defined command exited successfully (test counts not recognized: exit status only); not proof of complete task correctness')
+                        fails=V.failing(r.text); base=set((data.get('baseline') or {}).get('failing',()))
+                        data['verification']['classification']={'pre_existing':[f for f in fails if f in base],'introduced':[f for f in fails if f not in base],'problem':problem}
+                        failures=data.setdefault('verify_failures',[]); failures.append(hashlib.sha256((r.text+(problem or '')).encode()).hexdigest())
+                        cls=data['verification']['classification']; why=problem or (f'{len(cls["introduced"])} introduced, {len(cls["pre_existing"])} pre-existing failing test(s)' if fails else 'check failed')
+                        if len(failures)>=2 and failures[-1]==failures[-2]: return finish('blocked',f'identical verification failure twice; repair is not making progress ({why})')
+                        if len(failures)>max_repairs: return finish('failed_checks',f'verification still failing after {max_repairs} repair attempts ({why})')
                         # Return failed verification evidence to the model for repair.
-                        data['operator_note']='Operator verification failed. Repair based on this untrusted output:\n'+r.text
+                        data['operator_note']='Operator verification failed'+(f' ({problem})' if problem else '')+'. Repair based on this untrusted output:\n'+r.text
                         data['history'].extend(self.provider.start(data['operator_note'],[]))
                         self.state.save(rid,'running',data)
                         continue
-                    if len({c.id for c in turn.calls})!=len(turn.calls): return finish('incomplete','duplicate tool call IDs')
-                    if data['calls']+len(turn.calls)>max_calls: return finish('budget_exhausted','tool-call budget; batch not executed')
-                    self.state.record_intents(rid,data['turns'],[self.tools.intent(c) for c in turn.calls],data)
-                    results=await self.tools.batch(turn.calls,emit)
-                    self.provider.add_results(data['history'],turn.calls,results); data['calls']+=len(results)
-                    self.state.record_results(rid,data['turns'],[(c.id,'RESULT_COMMITTED',r.ok,r.code,r.mutations,r.observation,r.artifact) for c,r in zip(turn.calls,results,strict=True)],'running',data)
+                    if len({c.id for c in turn.calls})!=len(turn.calls): skip(turn.calls,'duplicate tool call IDs'); return finish('incomplete','duplicate tool call IDs')
+                    if data['calls']-seg.get('calls',0)+len(turn.calls)>max_calls: skip(turn.calls,'tool-call budget reached'); return finish('budget_exhausted','tool-call budget; batch not executed')
+                    gated=[c for c in turn.calls if c.name in self.tools.approve and not c.error]
+                    if gated:
+                        # Q07: durable stop before any effect; the decision comes from the operator through the Service (resume).
+                        data['pending_approval']={'turn':data['turns'],'calls':[{'id':c.id,'name':c.name,'arguments':c.arguments,'gated':c in gated,
+                            'args_sha256':hashlib.sha256(json.dumps(c.arguments,sort_keys=True).encode()).hexdigest()} for c in turn.calls]}
+                        # The approval id binds a decision to exactly this batch: same run, turn, calls and arguments.
+                        pa=data['pending_approval']; pa['id']=hashlib.sha256(json.dumps([rid,pa['turn'],pa['calls']],sort_keys=True).encode()).hexdigest()[:16]
+                        pa['reason']='awaiting operator approval for '+', '.join(f'{c.name} ({c.id})' for c in gated)[:300]+f'; approval id {pa["id"]}; resume with approve or deny'
+                        data['code']='APPROVAL_REQUIRED'; return finish('paused',data['pending_approval']['reason'])
+                    if (stop:=await execute(turn.calls)): return stop
                 return finish('budget_exhausted','turn budget exhausted')
-        except TimeoutError: return settle('timeout','run deadline exceeded; inspect workspace before retry')
-        except asyncio.CancelledError: settle('cancelled','cancelled; inspect workspace before retry'); raise
+        except TimeoutError: unknown_request(); return settle('timeout','run deadline exceeded; inspect workspace before retry')
+        except asyncio.CancelledError: unknown_request(); settle('cancelled','cancelled; inspect workspace before retry'); raise
         except Exception as exc:
+            unknown_request()
             # Avoid persisting raw SDK error strings which can contain secrets/requests.
             category,code=error_category(exc)
             what=f'provider error: {category}' if category!='internal' else type(exc).__name__
-            return settle('failed',what+(f' (HTTP {code})' if isinstance(code,int) else '')+': execution aborted; inspect provider or tool configuration and journal')
+            hint={'auth':'the API key is missing or invalid','permission':'the API key was rejected for this model (wrong, revoked or unauthorized key)',
+                  'rate_limited':'rate limit reached; wait and retry','not_found':'the model or endpoint path was not found'}.get(category)
+            return settle('failed',what+(f' (HTTP {code})' if isinstance(code,int) else '')+(f' - {hint}' if hint else '')+': execution aborted; inspect provider or tool configuration and journal')

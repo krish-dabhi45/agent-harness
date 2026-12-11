@@ -59,7 +59,7 @@ def bwrap_version(bwrap):
     out = subprocess.run([bwrap, '--version'], capture_output=True, text=True, timeout=5).stdout.split()
     return tuple(int(x) for x in out[-1].split('.')[:3]) if out else (0,)
 
-def command(root, argv, seccomp_fd, unit, read_paths=()):
+def command(root, argv, seccomp_fd, unit, read_paths=(), protect=()):
     """Full host argv: systemd-run scope -> prlimit -> bwrap -> argv."""
     root = str(Path(root).resolve())
     home = str(Path.home())
@@ -72,6 +72,10 @@ def command(root, argv, seccomp_fd, unit, read_paths=()):
     for name in PROTECTED:
         p = os.path.join(root, name)
         if os.path.lexists(p) and not os.path.islink(p): mounts += ['--ro-bind', p, p]
+    # Verification inputs of the run (operator-protected and pinned verifier paths): a command cannot change them, even
+    # temporarily. shortcut: absent paths cannot be bind-mounted; creating one is caught by the kernel's digest check.
+    for p in map(str, protect):
+        if os.path.lexists(p) and not os.path.islink(p) and Path(p).resolve().is_relative_to(root): mounts += ['--ro-bind', p, p]
     env = ['--clearenv', '--setenv', 'PATH', SYSTEM_PATH, '--setenv', 'HOME', '/tmp/home', '--setenv', 'TMPDIR', '/tmp',
            '--setenv', 'LANG', 'C.UTF-8', '--setenv', 'TERM', 'dumb', '--setenv', 'PYTHONDONTWRITEBYTECODE', '1']
     scope = [tool('systemd-run'), '--user', '--scope', '--quiet', '--collect', f'--unit={unit}', *(f'-p{k}={v}' for k, v in LIMITS.items()), '--']

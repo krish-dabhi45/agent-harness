@@ -1,0 +1,445 @@
+"""Web intelligence (Phase 4 P4.1/P4.2, ADR-0010): unified web_search over Exa and Parallel hosted MCP servers (official
+Python MCP SDK, anonymous by default) and web_fetch by direct, SSRF-safe HTTP with optional provider extraction.
+
+Everything returned is untrusted external data. Remote tool descriptions and server instructions are never shown to the
+model; only the allowlisted tools are called, with arguments validated against the schemas the servers publish."""
+import asyncio
+import hashlib
+import html.parser
+import ipaddress
+import json
+import os
+import re
+import socket
+import time
+from dataclasses import dataclass
+from urllib.parse import urljoin, urlsplit, urlunsplit
+import httpx
+from jsonschema import Draft7Validator
+from .security import redact
+
+PURPOSES = {
+    'technical': 'Software engineering research. Prefer official documentation, source repositories, changelogs and issue trackers for the exact versions named.',
+    'documentation': 'Find the official documentation or API reference for the exact library, framework or tool and version named. Prefer the vendor documentation site and source repository over blogs and mirrors.',
+    'design_research': 'UI/UX design research. Prefer design-system documentation, platform human interface guidelines and published case studies from primary sources.',
+    'application_research': "Research an existing application's publicly documented features and behaviour. Prefer its official site, documentation, changelog and store listing.",
+}
+# Fixed endpoints and allowlisted tools (maintainer decision, ADR-0010). Nothing a server lists beyond these is used.
+PROVIDERS = {
+    'exa': {'url': 'https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa', 'search': 'web_search_exa', 'fetch': 'web_fetch_exa',
+            'key_env': 'EXA_API_KEY', 'auth': lambda k: {'x-api-key': k}},
+    'parallel': {'url': 'https://mcp.parallel.ai/mcp?tools=web_search,web_fetch', 'search': 'web_search', 'fetch': 'web_fetch',
+                 'key_env': 'PARALLEL_API_KEY', 'auth': lambda k: {'Authorization': f'Bearer {k}'}},
+}
+AUTO_ORDER = ('exa', 'parallel')  # Exa: provisional default for technical research; Parallel: complementary fallback
+USER_AGENT = 'agent-harness/0.3.0'
+MAX_QUERY = 400
+MAX_MCP_RESPONSE = 1_000_000       # bytes per MCP HTTP response (JSON or SSE body)
+SEARCH_DEADLINE = 25.0             # seconds for one web_search incl. fallback
+FETCH_DEADLINE = 30.0
+MIN_FALLBACK_TIME = 3.0            # do not start a fallback attempt with less time left
+MAX_FETCH_BYTES = 5 * 1024 * 1024  # decoded body
+MAX_TEXT = 100_000                 # characters returned from one fetch
+MAX_REDIRECTS = 5
+CACHE_TTL = 600.0                  # public search results (plan section 12.1)
+COOLDOWN_MAX = 120.0
+FALLBACK = ('RATE_LIMITED', 'UNAVAILABLE', 'TIMEOUT', 'MALFORMED', 'EMPTY')
+
+class WebError(Exception):
+    def __init__(self, code, message, retry_after=None):
+        super().__init__(message); self.code, self.retry_after = code, retry_after
+
+def now_iso(): return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+def sha256(b): return hashlib.sha256(b if isinstance(b, bytes) else b.encode()).hexdigest()
+
+# --- outbound data hygiene --------------------------------------------------------------------------------------
+def check_query(query, private_paths=()):
+    """Refuse (never silently rewrite) queries that would send secrets, local paths or transcript-sized text."""
+    q = ' '.join(query.split())
+    if not q: raise WebError('INVALID_ARGUMENT', 'empty query')
+    if len(q) > MAX_QUERY: raise WebError('INVALID_ARGUMENT', f'query longer than {MAX_QUERY} characters; send a focused query, not context')
+    if redact(q)[1]: raise WebError('DENIED', 'query contains a likely secret; it was not sent')
+    if any(p and p in q for p in private_paths): raise WebError('DENIED', 'query contains a local filesystem path; it was not sent')
+    return q
+
+# --- destination policy (direct fetch and provider extraction) -------------------------------------------------
+DENY_SUFFIXES = ('.local', '.localhost', '.internal', '.home.arpa', '.lan', '.intranet', '.corp')
+
+def _public_ip(ip):
+    ip = ipaddress.ip_address(ip)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped: ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast
+
+async def check_url(url, resolve=True, lookup=None):
+    """Validated (url, host, [public IPs]) or WebError(DENIED). Applies before direct fetch and before forwarding a URL
+    to a remote extraction provider, so a provider is never used to reach a denied destination."""
+    if not isinstance(url, str) or len(url) > 4096: raise WebError('INVALID_ARGUMENT', 'invalid URL')
+    u = urlsplit(url)
+    if u.scheme not in ('http', 'https'): raise WebError('NETWORK_BLOCKED', 'only http and https URLs are allowed')
+    if u.username or u.password or '@' in u.netloc: raise WebError('NETWORK_BLOCKED', 'URLs with credentials are not allowed')
+    host = (u.hostname or '').rstrip('.').lower()
+    if not host: raise WebError('INVALID_ARGUMENT', 'URL has no host')
+    if redact(url)[1]: raise WebError('NETWORK_BLOCKED', 'URL contains a likely secret')
+    try: port = u.port
+    except ValueError: raise WebError('INVALID_ARGUMENT', 'invalid port') from None
+    if port not in (None, 80, 443): raise WebError('NETWORK_BLOCKED', 'non-standard ports are not allowed')
+    try: literal = ipaddress.ip_address(host)
+    except ValueError: literal = None
+    if literal is not None:
+        if not _public_ip(literal): raise WebError('NETWORK_BLOCKED', f'destination {host} is not a public address')
+        return url, host, [str(literal)]
+    if '.' not in host or host == 'localhost' or host.endswith(DENY_SUFFIXES): raise WebError('NETWORK_BLOCKED', f'host {host} is not a public DNS name')
+    if not resolve: return url, host, []
+    try:
+        if lookup: ips = sorted(set(await lookup(host)))  # injectable DNS answer (offline tests); policy below is the same
+        else: ips = sorted({i[4][0] for i in await asyncio.get_running_loop().getaddrinfo(host, port or (443 if u.scheme == 'https' else 80), type=socket.SOCK_STREAM)})
+    except socket.gaierror: raise WebError('UNAVAILABLE', f'cannot resolve {host}') from None
+    bad = [ip for ip in ips if not _public_ip(ip)]
+    if bad or not ips: raise WebError('NETWORK_BLOCKED', f'{host} resolves to a non-public address ({bad[0] if bad else "none"})')
+    return url, host, ips
+
+# --- HTML to text (stdlib parser; no scripts executed) -----------------------------------------------------------
+class _Text(html.parser.HTMLParser):
+    SKIP = {'script', 'style', 'noscript', 'template', 'svg', 'canvas', 'iframe', 'object', 'embed', 'head'}
+    BLOCK = {'p', 'div', 'section', 'article', 'main', 'header', 'footer', 'li', 'ul', 'ol', 'table', 'tr', 'pre', 'blockquote', 'br', 'hr',
+             'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'dt', 'dd', 'nav', 'aside', 'figure', 'figcaption'}
+    def __init__(self):
+        super().__init__(convert_charrefs=True); self.out, self.skip, self.title, self.in_title = [], 0, '', False
+    def handle_starttag(self, tag, attrs):
+        if tag == 'title': self.in_title = True
+        if tag in self.SKIP: self.skip += 1
+        elif tag in self.BLOCK: self.out.append('\n')
+        if tag in ('h1', 'h2', 'h3', 'h4', 'h5', 'h6') and not self.skip: self.out.append('#'*int(tag[1])+' ')
+        if tag == 'li' and not self.skip: self.out.append('- ')
+    def handle_endtag(self, tag):
+        if tag == 'title': self.in_title = False
+        if tag in self.SKIP and self.skip: self.skip -= 1
+        elif tag in self.BLOCK: self.out.append('\n')
+    def handle_data(self, data):
+        if self.in_title: self.title += data
+        elif not self.skip: self.out.append(data)
+
+def html_text(markup):
+    p = _Text(); p.feed(markup); p.close()
+    text = re.sub(r'[ \t\r\f\v]+', ' ', ''.join(p.out))
+    return ' '.join(p.title.split()), re.sub(r'\n\s*\n\s*', '\n\n', text).strip()
+
+TEXT_TYPES = ('text/', 'application/json', 'application/xml', 'application/xhtml+xml', 'application/rss+xml', 'application/atom+xml', 'application/javascript')
+
+async def direct_fetch(url, deadline=FETCH_DEADLINE, max_bytes=MAX_FETCH_BYTES, transport=None, resolver=check_url):
+    """GET a public URL with the validated address pinned for the connection (defeats DNS rebinding), redirects
+    re-validated hop by hop, decoded-size and time limits. Returns (record, raw bytes)."""
+    chain, current = [], url
+    async with asyncio.timeout(deadline), httpx.AsyncClient(transport=transport, follow_redirects=False, trust_env=False,
+                                                            timeout=httpx.Timeout(10, read=15)) as client:
+        for _ in range(MAX_REDIRECTS+1):
+            current, host, ips = await resolver(current)
+            u = urlsplit(current); ip = ips[0]
+            netloc = (f'[{ip}]' if ':' in ip else ip)+(f':{u.port}' if u.port else '')
+            pinned = urlunsplit((u.scheme, netloc, u.path or '/', u.query, ''))
+            headers = {'Host': u.netloc.rsplit('@', 1)[-1], 'User-Agent': USER_AGENT, 'Accept': 'text/html,text/plain,text/markdown,application/json;q=0.9,*/*;q=0.1'}
+            ext = {'sni_hostname': host} if u.scheme == 'https' else {}
+            async with client.stream('GET', pinned, headers=headers, extensions=ext) as r:
+                if r.is_redirect:
+                    loc = r.headers.get('location', '')
+                    chain.append({'url': current, 'status': r.status_code})
+                    current = urljoin(current, loc); continue
+                ctype = r.headers.get('content-type', '').split(';')[0].strip().lower()
+                raw, truncated = bytearray(), False
+                if r.status_code == 200 and ctype.startswith(TEXT_TYPES):
+                    async for block in r.aiter_bytes():   # decoded (decompressed) bytes: bounds compression bombs
+                        raw += block
+                        if len(raw) > max_bytes: truncated = True; del raw[max_bytes:]; break
+                record = {'kind': 'http_response', 'requested_url': url, 'final_url': current, 'status': r.status_code, 'content_type': ctype,
+                          'redirects': chain, 'etag': r.headers.get('etag'), 'last_modified': r.headers.get('last-modified'),
+                          'retrieved_at': now_iso(), 'truncated': truncated, 'bytes': len(raw)}
+                return record, bytes(raw)
+        raise WebError('NETWORK_BLOCKED', f'more than {MAX_REDIRECTS} redirects')
+
+# --- MCP providers --------------------------------------------------------------------------------------------------
+def bounded_transport(inner, limit=MAX_MCP_RESPONSE):
+    """httpx2 transport wrapper: caps response bodies and remembers error statuses (the SDK does not expose them).
+    httpx2 ships with the optional `web` extra (mcp SDK), so the class is built on first use."""
+    import httpx2
+    class Bounded(httpx2.AsyncBaseTransport):
+        def __init__(self): self.errors = []
+        async def handle_async_request(self, request):
+            r = await inner.handle_async_request(request)
+            if r.status_code >= 400: self.errors.append((time.monotonic(), r.status_code, r.headers.get('retry-after')))
+            stream = r.stream
+            class Capped(httpx2.AsyncByteStream):
+                async def __aiter__(self):
+                    n = 0
+                    async for chunk in stream:
+                        n += len(chunk)
+                        if n > limit: raise WebError('MALFORMED', f'MCP response exceeded {limit} bytes')
+                        yield chunk
+                async def aclose(self): await stream.aclose()
+            return httpx2.Response(r.status_code, headers=r.headers, stream=Capped(), extensions=r.extensions, request=request)
+        async def aclose(self): await inner.aclose()
+    return Bounded()
+
+class McpProvider:
+    """One reusable MCP session per provider (held by a background task), allowlisted tools, schema-validated calls."""
+    def __init__(self, name, transport=None, auth=False):
+        spec = PROVIDERS[name]
+        u = urlsplit(spec['url'])
+        assert u.scheme == 'https' and u.hostname and not u.username, 'fixed MCP endpoints must be https'
+        self.name, self.spec, self.url = name, spec, spec['url']
+        key = os.environ.get(spec['key_env']) if auth else None
+        self.headers = {'User-Agent': USER_AGENT} | (spec['auth'](key) if key else {})
+        self.authenticated = bool(key)
+        self._transport, self.session, self.tools, self.schemas, self.protocol = transport, None, {}, {}, None
+        self._task = self._ready = self._stop = None; self._lock = asyncio.Lock()
+        self.cooldown_until, self.connects = 0.0, 0
+
+    async def _hold(self, ready, stop):
+        import httpx2
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+        self.bounded = bounded_transport(self._transport or httpx2.AsyncHTTPTransport())
+        try:
+            async with httpx2.AsyncClient(transport=self.bounded, headers=self.headers, follow_redirects=False, trust_env=False,
+                                          timeout=httpx2.Timeout(10, read=SEARCH_DEADLINE)) as client, \
+                       streamable_http_client(self.url, http_client=client, max_sse_event_size=MAX_MCP_RESPONSE) as streams, \
+                       ClientSession(*streams[:2]) as session:
+                init = await session.initialize()
+                listed = await session.list_tools()
+                self.protocol = init.protocol_version
+                # Only allowlisted names are kept; descriptions and server instructions are never used.
+                self.tools = {t.name: Draft7Validator(t.input_schema) for t in listed.tools if t.name in (self.spec['search'], self.spec['fetch'])}
+                self.schemas = {t.name: t.input_schema for t in listed.tools if t.name in self.tools}
+                self.session = session; ready.set_result(None)
+                await stop.wait()
+        except BaseException as e:
+            if not ready.done(): ready.set_exception(e if isinstance(e, Exception) else ConnectionError(type(e).__name__))
+            if not isinstance(e, Exception): raise
+        finally: self.session = None
+
+    async def _connect(self):
+        async with self._lock:
+            if self.session is not None and self._task and not self._task.done(): return
+            ready, self._stop = asyncio.get_running_loop().create_future(), asyncio.Event()
+            self._task = asyncio.create_task(self._hold(ready, self._stop)); self.connects += 1
+            await ready
+
+    def _classify(self, exc, started):
+        errs = [e for e in getattr(getattr(self, 'bounded', None), 'errors', []) if e[0] >= started]
+        if any(s == 429 for _, s, _ in errs):
+            ra = next((r for _, s, r in errs if s == 429 and r), None)
+            return WebError('RATE_LIMITED', f'{self.name} rate limit (HTTP 429)', float(ra) if ra and ra.isdigit() else None)
+        if any(s >= 500 or s in (401, 403) for _, s, _ in errs): return WebError('UNAVAILABLE', f'{self.name} returned HTTP {errs[-1][1]}')
+        if isinstance(exc, WebError): return exc
+        # The SDK validates results against a published outputSchema (Parallel declares one).
+        if 'Invalid structured content' in str(exc) or type(exc).__name__ == 'ValidationError':
+            return WebError('MALFORMED', f'{self.name}: result does not match its published schema: {str(exc)[:200]}')
+        return WebError('UNAVAILABLE', f'{self.name}: {type(exc).__name__}: {str(exc)[:200]}')
+
+    async def call(self, kind, args, timeout, optional=None):
+        """-> (tool name, result dict). optional: arguments sent only if the discovered schema declares them.
+        Raises WebError with a fallback-relevant code."""
+        if time.monotonic() < self.cooldown_until: raise WebError('RATE_LIMITED', f'{self.name} cooling down after a rate limit')
+        started = time.monotonic()
+        try:
+            async with asyncio.timeout(timeout):
+                await self._connect()
+                tool = self.spec[kind]
+                if tool not in self.tools: raise WebError('UNAVAILABLE', f'{self.name} does not offer {tool}')
+                declared = self.schemas[tool].get('properties', {})
+                args = args | {k: v for k, v in (optional or {}).items() if k in declared}
+                err = next(self.tools[tool].iter_errors(args), None)
+                if err: raise WebError('INVALID_ARGUMENT', f'{tool} arguments rejected by its published schema: {err.message[:200]}')
+                result = await self.session.call_tool(tool, args)
+        except TimeoutError: raise WebError('TIMEOUT', f'{self.name} did not answer within {timeout:.0f}s') from None
+        except WebError as e:
+            if e.code != 'INVALID_ARGUMENT': e = self._classify(e, started)
+            if e.code == 'RATE_LIMITED': self.cooldown_until = time.monotonic()+min(e.retry_after or 30.0, COOLDOWN_MAX)
+            raise e from None
+        except Exception as e:
+            w = self._classify(e, started)
+            if w.code == 'RATE_LIMITED': self.cooldown_until = time.monotonic()+min(w.retry_after or 30.0, COOLDOWN_MAX)
+            if self._stop: self._stop.set()  # broken session: reconnect on the next call
+            raise w from None
+        text = ''.join(getattr(c, 'text', '') for c in result.content)
+        if result.is_error:
+            code = 'RATE_LIMITED' if re.search(r'\b429\b|rate.?limit', text, re.I) else 'UNAVAILABLE'
+            if code == 'RATE_LIMITED': self.cooldown_until = time.monotonic()+30.0
+            raise WebError(code, f'{self.name} {tool} error: {text[:200]}')
+        return tool, {'text': text, 'structured': result.structured_content}
+
+    async def close(self):
+        if self._stop: self._stop.set()
+        if self._task: await asyncio.gather(self._task, return_exceptions=True)
+
+# --- normalization (only fields the provider actually returned) ----------------------------------------------------
+def _clean(v): return None if v in (None, '', 'N/A', 'n/a') else v
+
+def parse_exa_search(text):
+    out = []
+    for block in re.split(r'\n(?=Title: )', '\n'+text.strip())[1:]:
+        fields, rest = {}, block
+        for key in ('Title', 'URL', 'Published', 'Author'):
+            m = re.search(rf'^{key}: (.*)$', rest, re.M)
+            fields[key] = _clean(m.group(1).strip()) if m else None
+        hl = block.split('Highlights:', 1)[1].strip() if 'Highlights:' in block else ''
+        if fields['URL']: out.append({'url': fields['URL'], 'title': fields['Title'], 'published': fields['Published'], 'author': fields['Author'], 'excerpt': hl})
+    return out
+
+def parse_parallel(structured):
+    if not isinstance(structured, dict) or not isinstance(structured.get('results'), list): raise WebError('MALFORMED', 'parallel result has no results list')
+    return [{'url': r['url'], 'title': _clean(r.get('title')), 'published': _clean(r.get('publish_date')), 'excerpt': '\n…\n'.join(r.get('excerpts') or [])}
+            for r in structured['results'] if isinstance(r, dict) and isinstance(r.get('url'), str)]
+
+def canonical(url):
+    u = urlsplit(url); return urlunsplit((u.scheme.lower(), u.netloc.lower(), u.path or '/', u.query, ''))
+
+# --- gateway --------------------------------------------------------------------------------------------------------
+@dataclass
+class WebConfig:
+    """Operator settings: per-run query budget and which providers may use their API key (EXA_API_KEY /
+    PARALLEL_API_KEY). Without an explicit opt-in, providers are used anonymously even when a key is set."""
+    budget: int = 30
+    auth: tuple = ()
+    @classmethod
+    def from_env(cls):
+        auth = tuple(p for p in os.environ.get('AGENT_HARNESS_WEB_AUTH', '').replace(' ', '').split(',') if p in PROVIDERS)
+        budget = int(os.environ.get('AGENT_HARNESS_WEB_BUDGET', '30'))
+        return cls(budget=max(1, min(budget, 500)), auth=auth)
+
+class Web:
+    def __init__(self, config=None, transports=None, store=None, private_paths=(), brave=None, enabled=tuple(PROVIDERS)):
+        """transports: {provider: httpx2 transport} for offline protocol tests; store(bytes, mime) -> artifact sha or None;
+        brave: async (query, count) -> results, the retained optional Brave adapter (explicit selection only)."""
+        self.config = config or WebConfig()
+        transports = transports or {}
+        self.providers = {n: McpProvider(n, transports.get(n), n in self.config.auth) for n in PROVIDERS if n in enabled}
+        self.brave, self.store, self.private_paths = brave, store, tuple(private_paths)
+        # Injectable for offline tests: destination resolver/validator and the direct-fetch HTTP transport.
+        self.used, self.cache, self.fetch_transport, self.resolver = 0, {}, None, check_url
+        # direct responses by URL, so paging a large document (offset/find) does not download it again
+        # shortcut: unbounded per service lifetime; bound it by bytes when long sessions fetch many large documents
+        self.pages = {}
+        self.stats = {'attempts': 0, 'fallbacks': 0, 'rate_limited': 0}
+
+    def provider_names(self): return ['auto', *self.providers, *(['brave'] if self.brave else [])]
+
+    def _spend(self):
+        if self.used >= self.config.budget: raise WebError('DENIED', f'web query budget for this run ({self.config.budget}) is used up')
+        self.used += 1
+
+    def _order(self, provider):
+        if provider != 'auto': return [provider]
+        # Brave (retained optional adapter) is automatic only when no MCP provider is enabled (v0.2 configuration).
+        return [n for n in AUTO_ORDER if n in self.providers] or (['brave'] if self.brave else [])
+
+    async def search(self, query, purpose='technical', provider='auto', count=5):
+        q = check_query(query, self.private_paths)
+        if purpose not in PURPOSES: raise WebError('INVALID_ARGUMENT', f'purpose must be one of {sorted(PURPOSES)}')
+        if provider not in self.provider_names(): raise WebError('INVALID_ARGUMENT', f'provider must be one of {self.provider_names()}')
+        key = (provider, purpose, q, count)
+        hit = self.cache.get(key)
+        if hit and time.monotonic()-hit[0] < CACHE_TTL: return hit[1] | {'cache': {'hit': True, 'age_s': round(time.monotonic()-hit[0], 1)}}
+        objective = f'{PURPOSES[purpose]} Query: {q}'
+        end = time.monotonic()+SEARCH_DEADLINE; attempts = []
+        for i, name in enumerate(self._order(provider)):
+            left = end-time.monotonic()
+            if i and left < MIN_FALLBACK_TIME: attempts.append({'provider': name, 'outcome': 'SKIPPED', 'reason': 'deadline'}); break
+            try: self._spend()
+            except WebError as e:
+                if not attempts: raise
+                attempts.append({'provider': name, 'outcome': 'SKIPPED', 'reason': str(e)}); break
+            t0 = time.monotonic(); self.stats['attempts'] += 1
+            try:
+                if name == 'brave': tool, results, raw = 'brave_web_search', await self.brave(q, count), None
+                else:
+                    p = self.providers[name]
+                    args = {'query': q, 'objective': objective[:4096]} if name == 'exa' else {'objective': objective, 'search_queries': [q]}
+                    tool, raw = await p.call('search', args, left, optional={'numResults': count})
+                    results = parse_exa_search(raw['text']) if name == 'exa' else parse_parallel(raw['structured'])
+                if not results: raise WebError('EMPTY', f'{name} returned no results')
+            except WebError as e:
+                attempts.append({'provider': name, 'outcome': e.code, 'ms': round((time.monotonic()-t0)*1000), 'detail': str(e)[:200]})
+                self.stats['rate_limited'] += e.code == 'RATE_LIMITED'
+                if e.code in FALLBACK and provider == 'auto' and i+1 < len(self._order(provider)):
+                    self.stats['fallbacks'] += 1; continue
+                raise WebError(e.code, f'web search failed: {json.dumps(attempts)}') from None
+            attempts.append({'provider': name, 'outcome': 'OK', 'ms': round((time.monotonic()-t0)*1000)})
+            seen, out = set(), []
+            for r in results:
+                c = canonical(r['url'])
+                if c in seen: continue
+                seen.add(c); out.append({'rank': len(out)+1, **{k: v for k, v in r.items() if v not in (None, '')}, 'excerpt': (r.get('excerpt') or '')[:2000]})
+                if len(out) >= count: break
+            body = json.dumps(raw if raw else results, ensure_ascii=False)
+            record = {'provider': name, 'tool': tool, 'purpose': purpose, 'query': q, 'retrieved_at': now_iso(), 'attempts': attempts,
+                      'untrusted_external_results': out, 'raw_artifact': self.store(body.encode(), 'application/json') if self.store else None,
+                      'content_sha256': sha256(body), 'note': 'Search excerpts are discovery leads, not verified source evidence; fetch the page before relying on it.'}
+            self.cache[key] = (time.monotonic(), record)
+            return record
+        raise WebError('UNAVAILABLE', f'web search failed: {json.dumps(attempts)}')
+
+    @staticmethod
+    def _window(body, max_chars, offset=0, find=None):
+        """A page of a long text: from offset, or from the first occurrence of find at/after offset (ADR-0015: a model could
+        not reach Psalms in a 4.4 MB text that was only ever returned from its start)."""
+        start = offset
+        if find:
+            i = body.find(find, offset)
+            if i < 0: return {'text': '', 'offset': offset, 'found': False, 'text_truncated': False, 'note': f'{find!r} not found at or after offset {offset}'}
+            start = i
+        page = body[start:start+max_chars]; more = start+len(page) < len(body)
+        return {'text': page, 'offset': start, **({'found': True} if find else {}), 'text_truncated': more, **({'next_offset': start+len(page)} if more else {})}
+
+    async def fetch(self, url, mode='auto', provider='auto', max_chars=20_000, offset=0, find=None):
+        url, host, _ = await self.resolver(url)
+        if mode not in ('auto', 'direct', 'provider'): raise WebError('INVALID_ARGUMENT', 'mode must be auto, direct or provider')
+        notes, direct_error = [], None
+        if mode in ('auto', 'direct'):
+            try:
+                record, raw = self.pages.get(url) or await direct_fetch(url, transport=self.fetch_transport, resolver=self.resolver)
+                if record['status'] == 200 and raw: self.pages[url] = (dict(record), raw)
+                if record['status'] == 200 and raw:
+                    text = raw.decode('utf-8', 'replace')
+                    title, body = html_text(text) if 'html' in record['content_type'] else (None, text)
+                    if mode == 'direct' or len(body) >= 200 or 'html' not in record['content_type']:
+                        record |= {'title': title or None, 'raw_sha256': sha256(raw), 'text_sha256': sha256(body), 'text_chars': len(body),
+                                   'raw_artifact': self.store(raw, record['content_type'] or 'application/octet-stream') if self.store else None,
+                                   **self._window(body, max_chars, offset, find)}
+                        return record
+                    notes.append(f'direct response had only {len(body)} characters of text (likely rendered by JavaScript)')
+                elif mode == 'direct': return record | {'text': '', 'note': 'non-200 or non-text response; body not returned'}
+                else: notes.append(f'direct fetch returned HTTP {record["status"]} {record["content_type"] or ""}'.strip())
+            except WebError as e:
+                if e.code in ('DENIED', 'NETWORK_BLOCKED') or mode == 'direct': raise
+                direct_error = e; notes.append(f'direct fetch failed: {e}')
+            except (httpx.HTTPError, OSError) as e:
+                if mode == 'direct': raise WebError('UNAVAILABLE', f'direct fetch failed: {type(e).__name__}') from None
+                notes.append(f'direct fetch failed: {type(e).__name__}')
+        end = time.monotonic()+FETCH_DEADLINE; attempts = []
+        for name in self._order(provider):
+            if name == 'brave': continue
+            left = end-time.monotonic()
+            if attempts and left < MIN_FALLBACK_TIME: break
+            self._spend(); t0 = time.monotonic()
+            p = self.providers[name]
+            try:
+                tool, raw = await p.call('fetch', {'urls': [url]}, left, optional={'maxCharacters': max_chars})
+                if name == 'exa': text = raw['text']
+                else:
+                    items = parse_parallel(raw['structured'])
+                    text = '\n\n'.join(f"# {r.get('title') or ''}\n{r['excerpt']}" for r in items)
+                if not text.strip(): raise WebError('EMPTY', f'{name} extracted no text')
+            except WebError as e:
+                attempts.append({'provider': name, 'outcome': e.code, 'ms': round((time.monotonic()-t0)*1000)})
+                if e.code in FALLBACK and provider == 'auto': continue
+                break
+            attempts.append({'provider': name, 'outcome': 'OK', 'ms': round((time.monotonic()-t0)*1000)})
+            body = json.dumps(raw, ensure_ascii=False)
+            return {'kind': 'provider_extract', 'provider': name, 'tool': tool, 'requested_url': url, 'retrieved_at': now_iso(), 'attempts': attempts,
+                    'notes': notes+['text extracted by the provider; it is not the original HTTP response and may be excerpted or reformatted'],
+                    'raw_artifact': self.store(body.encode(), 'application/json') if self.store else None, 'content_sha256': sha256(body),
+                    **self._window(text, max_chars, offset, find)}
+        raise WebError((direct_error.code if direct_error else 'UNAVAILABLE'), f'web fetch failed: {"; ".join(notes)}; provider attempts: {json.dumps(attempts)}')
+
+    async def close(self):
+        for p in self.providers.values(): await p.close()

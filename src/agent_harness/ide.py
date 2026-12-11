@@ -24,7 +24,8 @@ def state_home():
     return Path(os.environ.get('XDG_STATE_HOME') or Path.home()/'.local'/'state')/'agent-harness'
 DEFAULT_STATE_DIR=str(state_home()/'ide')
 
-OPS=('hello','start','resume','cancel','inspect','recover','undo','probe','models')
+OPS=('hello','start','resume','continue','steer','cancel','inspect','runs','diff','recover','undo','probe','models','audit')
+MAX_IMAGES=8  # attachments per message; an endpoint limit (max_images) may be lower
 # Notifications from the extension host (never the webview); no reply is sent.
 HOST_OPS=('documents','fs_changed','ide_response')
 MODES=('inspect','edit','execute')
@@ -70,7 +71,9 @@ class Service:
         self.model_cache={}
         # One index per service: its watcher keeps it current across runs; restart reconciles from disk.
         self.index=None; self.documents=Documents()
+        self.web=None  # shared web gateway: MCP sessions are reused across runs
         self.ide_capable=False; self.ide_pending={}; self.ide_seq=0
+        self.steer=False
 
     async def _models(self,provider,refresh=False):
         # shortcut: cached for the service lifetime; 'models' with refresh=true re-fetches after the operator adds models.
@@ -91,10 +94,23 @@ class Service:
             if op=='cancel':
                 if self.active and not self.active.done(): self.active.cancel()
                 return self.emit('reply',id=request,ok=True)
+            if op=='steer':
+                # ADR-0015: the operator typed during a run; it pauses at the next safe boundary so the message can follow.
+                self.steer=bool(self.active and not self.active.done())
+                return self.emit('reply',id=request,ok=True,queued=self.steer)
             if op=='inspect':
                 status,data=self.state.load(msg['run_id'])
                 actions=[{k:a[k] for k in ('turn','call_id','name','effect','status','ok','code','path')} for a in self.state.actions(msg['run_id'])]
-                return self.emit('reply',id=request,ok=True,status=status,summary={k:data.get(k) for k in ('turns','calls','reason','last_text','verification','usage','budgets','policy')}|{'actions':actions[-200:]})
+                arts=[{'sha256':r[0],'size':r[1],'mime':r[2],'path':str(self.state.artifacts.path(r[0]))} for r in self.state.db.execute(
+                    'SELECT a.sha256,a.size,a.mime FROM run_artifacts r JOIN artifacts a ON a.sha256=r.sha256 WHERE r.run_id=? ORDER BY a.ts',(msg['run_id'],))]
+                return self.emit('reply',id=request,ok=True,status=status,summary={k:data.get(k) for k in ('turns','calls','reason','last_text','verification','usage','token_breakdown','reservation','budget_overshoot','budgets','policy',
+                    'pending_approval','context','compactions','segment','tokens_used','tokens_unknown_requests','task','provider','model','endpoint')}|{'actions':actions[-200:],'requests':data.get('requests',[])[-5:],'artifacts':arts[-100:]})
+            if op=='runs':
+                rows=self.state.db.execute('SELECT id,status,data,updated FROM runs ORDER BY updated DESC LIMIT ?',(min(max(int(msg.get('limit',20)),1),200),)).fetchall()
+                runs=[{'run_id':r[0],'status':r[1],'updated':r[3],**{k:d.get(k) for k in ('model','turns','tokens_used')},'task':(d.get('task') or '')[:120],
+                       'messages':(d.get('segment') or {}).get('messages',1),'reason':(d.get('reason') or '')[:160]} for r in rows for d in [json.loads(r[2])]]
+                return self.emit('reply',id=request,ok=True,runs=runs)
+            if op=='diff': return self.emit('reply',id=request,ok=True,**self._diff(msg['run_id']))
             if op not in OPS: raise ValueError('unknown operation')
             if self.active and not self.active.done(): raise ValueError('workspace already has an active run')
             if op=='undo': return self.emit('reply',id=request,ok=True,**await self._undo(msg['run_id']))
@@ -105,6 +121,7 @@ class Service:
             if read_paths and mode!='sandbox': raise ValueError('sandbox_read requires the sandbox backend')
             if mode=='docker' and (not isinstance(image,str) or not image or image.startswith('-')): raise ValueError('explicit Docker image required')
             if op=='probe': return self.emit('reply',id=request,ok=True,probe=await Executor(self.root,mode,image,read_paths).probe())
+            if op=='audit': return await self._start_audit(request,msg)
             if op=='models':
                 provider=msg.get('provider')
                 if provider not in ('openai','anthropic'): raise ValueError('provider must be openai or anthropic')
@@ -127,19 +144,37 @@ class Service:
                     if type(msg[k]) is not int or not lo<=msg[k]<=hi: raise ValueError(f'{k} must be an integer in [{lo}, {hi}]')
                     if op!='start': raise ValueError('resume uses saved budgets; budget extension is not supported')
                     budgets[k]=msg[k]
+            if 'strict_tokens' in msg:
+                if not (type(msg['strict_tokens']) is bool or msg['strict_tokens']=='guaranteed') or (msg['strict_tokens'] and 'max_tokens' not in budgets): raise ValueError('strict_tokens must be true, false or "guaranteed", and needs max_tokens')
+                if op!='start': raise ValueError('resume uses saved budgets; budget extension is not supported')
+                budgets['strict_tokens']=msg['strict_tokens']
             verify=msg.get('verify')
             if verify is not None and (mode=='disabled' or not isinstance(verify,list) or not verify or len(verify)>64 or any(not isinstance(x,str) or not x or len(x)>8192 for x in verify)): raise ValueError('verification requires enabled execution and a nonempty argv array')
             pause=msg.get('pause_after_turns')
             if pause is not None and (type(pause) is not int or not 1<=pause<=20): raise ValueError('invalid pause limit')
             if op=='start' and (not isinstance(task,str) or not task.strip() or len(task)>100000): raise ValueError('nonempty task required')
+            if op=='continue' and (not isinstance(msg.get('text'),str) or not msg['text'].strip() or len(msg['text'])>100000): raise ValueError('nonempty text required')
             images=msg.get('images',[])
-            if not isinstance(images,list) or len(images)>1 or any(not isinstance(x,str) for x in images): raise ValueError('at most one image path supported per task')
-            key=os.getenv('BRAVE_SEARCH_API_KEY') if msg.get('web_search') is True else None
-            if msg.get('web_search') is True and not key: raise ValueError('BRAVE_SEARCH_API_KEY is not configured')
+            if not isinstance(images,list) or len(images)>MAX_IMAGES or any(not isinstance(x,str) for x in images): raise ValueError(f'at most {MAX_IMAGES} image paths per message')
+            # web_search: operator grant for web_search/web_fetch (Exa and Parallel hosted MCP, anonymous unless
+            # AGENT_HARNESS_WEB_AUTH opts a provider into its key). Brave stays an optional explicit provider if its key is set.
+            web=msg.get('web_search') is True
+            if web:
+                import importlib.util
+                if importlib.util.find_spec('mcp') is None: raise ValueError('web search needs the optional dependency: pip install "agent-harness[web]"')
+            key=os.getenv('BRAVE_SEARCH_API_KEY') if web else None
+            # device: operator grant of one app on one adb device for the device_* tools (ADR-0011); part of the tool policy.
+            from .audit import device_grant
+            device=device_grant(msg['device']) if msg.get('device') is not None else None
             # Operator overrides for endpoints that publish no limits (e.g. OpenAI /v1/models, Ollama).
             for k in ('context_window','max_output'):
                 if k in msg and (type(msg[k]) is not int or not 1024<=msg[k]<=100_000_000): raise ValueError(f'{k} must be an integer in [1024, 100000000]')
                 if k in msg and op!='start': raise ValueError('resume uses the saved context limits')
+            # Endpoint-documented request limits the model list does not publish (operator settings, saved with the run).
+            if 'max_images' in msg and (type(msg['max_images']) is not int or not 0<=msg['max_images']<=100): raise ValueError('max_images must be an integer in [0, 100]')
+            if 'reasoning_effort' in msg and not (isinstance(msg['reasoning_effort'],str) and re.fullmatch(r'[a-z]{1,16}',msg['reasoning_effort'])): raise ValueError('reasoning_effort must be 1-16 lowercase letters')
+            if op!='start' and ('max_images' in msg or 'reasoning_effort' in msg): raise ValueError('resume uses the saved context limits')
+            if len(images)>msg.get('max_images',len(images)): raise ValueError('more attached images than max_images allows')
             entry={}
             if self.catalog and provider!='fixture':
                 offered=await self._models(provider)
@@ -150,8 +185,11 @@ class Service:
                      'max_output':msg.get('max_output') or entry.get('max_output'),
                      'source':'operator' if 'context_window' in msg else entry.get('limits_source') or 'assumed_default',
                      # Anthropic: from the model list capability; OpenAI Responses: attempted, disabled for the run on a 4xx.
+                     **{k:msg[k] for k in ('max_images','reasoning_effort') if k in msg},
                      'native':bool(entry.get('native_compaction')) or (self.catalog is not None and provider=='openai' and models.endpoint(provider)['api']=='openai-responses')}
             p=self.factory(provider,model)
+            for k,attr in (('max_images','images'),('reasoning_effort','reasoning_effort')):
+                if k in msg and not hasattr(p,attr): await p.close(); raise ValueError(f'{k} is supported only by the openai-chat adapter')
             tools=None
             try:
                 resolver=None
@@ -159,26 +197,56 @@ class Service:
                 if mode in ('trusted-local','sandbox') and catalog.is_file():
                     from .capabilities import CapabilityResolver
                     resolver=CapabilityResolver(catalog,self.state_dir/(self.workspace_id+'-tools'),self.root)
-                tools=self._tools(mode,image,key,allow_write,resolver,read_paths,language_server(msg.get('language_server')))
+                # skills: names from the operator catalog (<state dir>/skills.json); absent = every approved skill, [] = none
+                names=msg.get('skills')
+                if names is not None and (not isinstance(names,list) or len(names)>64 or any(not isinstance(x,str) for x in names)): raise ValueError('skills must be a list of skill names')
+                from .skills import Skills
+                skills=Skills(self.state_dir/'skills.json',names)
+                if names and skills.refused: raise ValueError('skills not available: '+'; '.join(f'{k}: {v}' for k,v in skills.refused.items()))
+                # approve_tools: operator grant naming tools whose calls each wait for an operator decision (Q07); part of the policy.
+                approve=msg.get('approve_tools',[])
+                if not isinstance(approve,list) or len(approve)>32 or any(not isinstance(x,str) for x in approve): raise ValueError('approve_tools must be a list of tool names')
+                # line_arguments: file-tool text only as arrays of lines (endpoints that cut multi-line string arguments; ADR-0014).
+                if not isinstance(msg.get('line_arguments',False),bool): raise ValueError('line_arguments must be boolean')
+                tools=self._tools(mode,image,key,allow_write,resolver,read_paths,language_server(msg.get('language_server')),web,device,skills,approve,msg.get('line_arguments',False))
                 rid=None
                 def event(kind,payload):
                     if kind!='tool_delta': self.emit('run_event',run_id=rid,kind=kind,data=payload)
                 k=Kernel(p,tools,self.state,emit=event,context=context,**budgets)
-                if op in ('resume','recover'):
-                    if verify is not None or images: raise ValueError('resume uses saved verifier and attachments')
+                self.steer=False; k.interrupt=lambda: self.steer
+                if op in ('resume','recover','continue'):
+                    if verify is not None or (images and op!='continue'): raise ValueError('resume uses saved verifier and attachments')
                     rid=msg['run_id']; status,data=self.state.load(rid)
                     if op=='resume' and status!='paused': raise ValueError('only paused runs can resume')
+                    if len(images)>(data.get('context') or {}).get('max_images',MAX_IMAGES): raise ValueError('more attached images than max_images allows')
                     # The policy fingerprint (v0.3+) supersedes the v0.2 write/web flags.
-                    if data['policy']!=tools.policy() if 'policy' in data else data.get('ide_write') is not allow_write or data.get('ide_web') is not bool(key): raise ValueError('resume must preserve tool permissions')
+                    if data['policy']!=tools.policy() if 'policy' in data else data.get('ide_write') is not allow_write or data.get('ide_web') is not web: raise ValueError('resume must preserve tool permissions')
                     if (data['provider'],data['model'],data['root'],data['executor'],data['image'])!=(provider,model,str(self.root),mode,image): raise ValueError('resume configuration mismatch')
+                    # Q07: an operator decision is accepted only for a run stopped on approval, and only through resume.
+                    if op=='resume' and (data.get('pending_approval') is not None)!=(msg.get('approval') is not None):
+                        raise ValueError('run awaits operator approval: resume with approval "approve" or "deny"' if data.get('pending_approval') else 'run is not awaiting approval')
+                    if op=='resume' and data.get('pending_approval'):
+                        pa=data['pending_approval']; gated=sorted(c['id'] for c in pa['calls'] if c['gated']); d=msg['approval']
+                        # ADR-0015: a decision binds to one recorded batch (its id) and covers exactly its gated calls.
+                        if 'approval_id' in msg and msg['approval_id']!=pa.get('id'): raise ValueError('approval id does not match the pending request (stale or for another batch)')
+                        if not (d in ('approve','deny') or (isinstance(d,dict) and sorted(d)==gated and all(v in ('approve','deny') for v in d.values()))):
+                            raise ValueError('approval must be "approve", "deny" or a decision for each gated call: '+', '.join(gated))
+                        data['approval']=d; self.state.save(rid,'paused',data)
+                    if op=='continue': k.follow_up(rid,msg['text'],[image_data(tools.path(x)) for x in images])
                     if op=='recover':
                         try: status,data=k.recover(rid)
                         finally: await tools.close(); await p.close()
                         return self.emit('reply',id=request,ok=True,run_id=rid,status=status,reason=data.get('reason',''))
                 else:
                     attachments=[image_data(tools.path(x)) for x in images]
-                    rid=k.create(task,attachments,verify)
-                    status,data=self.state.load(rid); data.update(ide_write=allow_write,ide_web=bool(key)); self.state.save(rid,status,data)
+                    # protect: operator-reserved evaluator files, expected outcomes and evidence (ADR-0012); never writable by the agent
+                    protect=msg.get('protect',[])
+                    if not isinstance(protect,list) or len(protect)>64 or any(not isinstance(x,str) or not x or len(x)>4096 for x in protect): raise ValueError('protect must be up to 64 paths')
+                    if not isinstance(msg.get('allow_skips',False),bool): raise ValueError('allow_skips must be boolean')
+                    # verify_tests: the verifier is a test suite; a pass needs recognized test results, not only exit status 0.
+                    if not isinstance(msg.get('verify_tests',False),bool) or (msg.get('verify_tests') and not verify): raise ValueError('verify_tests must be boolean and needs verify')
+                    rid=k.create(task,attachments,verify,protect,msg.get('allow_skips',False),msg.get('verify_tests',False))
+                    status,data=self.state.load(rid); data.update(ide_write=allow_write,ide_web=web); self.state.save(rid,status,data)
                 self.emit('reply',id=request,ok=True,run_id=rid,context=self.state.load(rid)[1].get('context'))
                 self.active=asyncio.create_task(self._run(k,rid,p,tools,pause))
                 await asyncio.sleep(0)
@@ -227,10 +295,75 @@ class Service:
         except TimeoutError: raise Unavailable(f'IDE did not answer within {timeout:.0f}s') from None
         finally: self.ide_pending.pop(rid,None)
 
-    def _tools(self,mode,image,key,allow_write,resolver=None,read_paths=(),language_server=None):
+    def _web(self):
+        if self.web is None:
+            from .web import Web, WebConfig
+            self.web=Web(WebConfig.from_env())
+        self.web.used=0  # query budget is per run
+        return self.web
+
+    async def _start_audit(self,request,msg):
+        """Operator-run reference audit (no model unless provider/model are given for ambiguous inputs): exploration, then PRD.
+        Runs as the active task, so 'cancel' interrupts it and the audit stays resumable with the same audit_id."""
+        import uuid
+        from .audit import device_grant, provider_reasoner, run_audit
+        grant=device_grant(msg.get('device'))
+        config={}
+        for k,(lo,hi) in {'max_steps':(1,2000),'max_seconds':(10,7200)}.items():
+            if k in msg:
+                if type(msg[k]) is not int or not lo<=msg[k]<=hi: raise ValueError(f'{k} must be an integer in [{lo}, {hi}]')
+                config[k]=msg[k]
+        inputs=msg.get('inputs',{})
+        if not isinstance(inputs,dict) or len(inputs)>50 or any(not isinstance(k,str) or not isinstance(v,str) for k,v in inputs.items()): raise ValueError('inputs must map field names to text')
+        config['inputs']=inputs
+        aid=msg.get('audit_id') or uuid.uuid4().hex[:12]
+        if not isinstance(aid,str) or not re.fullmatch(r'[a-f0-9]{12}',aid): raise ValueError('audit_id must be 12 hex characters')
+        research=msg.get('research')
+        if research is not None and (not isinstance(research,str) or not 0<len(research)<=200): raise ValueError('research must be a public app name or query (<= 200 characters)')
+        if msg.get('provider') and (msg['provider'] not in ('openai','anthropic','fixture') or not isinstance(msg.get('model'),str) or not msg['model'].strip()): raise ValueError('reasoning for ambiguous inputs needs --provider and an explicit --model')
+        p=self.factory(msg['provider'],msg['model']) if msg.get('provider') else None
+        async def go():
+            try:
+                found=()
+                if research:  # public application research through the web gateway; results are untrusted leads
+                    found=(await self._web().search(research,'application_research','auto',5))['untrusted_external_results']
+                r=await run_audit(self.state,grant,None,self.state_dir/'audits',owner={'audit':aid,'workspace':self.workspace_id},
+                                  config=config,reasoner=provider_reasoner(p) if p else None,research=found,name=msg.get('name'),resume=aid,
+                                  log=lambda *a: self.emit('run_event',run_id=aid,kind='audit',data=' '.join(map(str,a))))
+                self.emit('finished',run_id=aid,status=r['status'],reason='',audit=r)
+            except asyncio.CancelledError:
+                self.emit('finished',run_id=aid,status='interrupted',reason='audit interrupted; resume with the same audit_id'); raise
+            except Exception as exc:
+                self.emit('finished',run_id=aid,status='failed',reason=f'{getattr(exc,"code",type(exc).__name__)}: {str(exc)[:300]}')
+            finally:
+                if p: await p.close()
+        self.emit('reply',id=request,ok=True,run_id=aid)
+        self.active=asyncio.create_task(go()); await asyncio.sleep(0)
+
+    def _tools(self,mode,image,key,allow_write,resolver=None,read_paths=(),language_server=None,web=False,device=None,skills=None,approve=(),line_args=False):
         return Tools(self.root,Executor(self.root,mode,image,read_paths),key,allow_write=allow_write,index=self._index(),
             capability_resolver=resolver,blobs=self.state_dir/(self.workspace_id+'-blobs'),
-            ide=self.ide_request if self.ide_capable else None,language_server=language_server,documents=self.documents)
+            ide=self.ide_request if self.ide_capable else None,language_server=language_server,documents=self.documents,web=self._web() if web else None,
+            device=device,audit_dir=self.state_dir/'audits',skills=skills,approve=approve,line_args=line_args)
+
+    def _diff(self,rid,limit=200_000):
+        """Unified diff of each file this run changed: recorded pre-image (blob store) against the current content."""
+        import difflib
+        self.state.load(rid)
+        first,files={},[]
+        for a in self.state.actions(rid):
+            if a['status'] in ('RESULT_COMMITTED','APPLIED'):
+                for m in a['mutations']: first.setdefault(m['path'],m['before'])
+        blobs=self.state_dir/(self.workspace_id+'-blobs'); used=0
+        for path,before in first.items():
+            def text(raw): return None if raw is None else raw.decode('utf-8','replace').splitlines(keepends=True)
+            old=[] if before=='absent' else text((blobs/before).read_bytes() if (blobs/before).is_file() else None)
+            try: cur=text(workspace_path(self.root,path).read_bytes())
+            except (OSError,ValueError): cur=None
+            d=''.join(difflib.unified_diff(old or [],cur or [],f'a/{path}',f'b/{path}')) if old is not None else f'(pre-image of {path} not stored; sha256 {before})\n'
+            if cur is None: d=f'(deleted or unreadable now: {path})\n'+d
+            used+=len(d); files.append({'path':path,'diff':d if used<=limit else '(diff output limit reached)'})
+        return {'run_id':rid,'files':files}
 
     async def _undo(self,rid):
         # Operator-initiated: restores only files whose current content is exactly what this run wrote.
@@ -253,7 +386,10 @@ class Service:
                     if m['id']==k.provider.model: m.update(context=ctx['window'],limits_source='observed_overflow')
             self.emit('finished',run_id=rid,status=status,reason=data.get('reason',''))
         except asyncio.CancelledError:
-            self.emit('finished',run_id=rid,status='cancelled',reason='Inspect workspace before retry.'); raise
+            # Report what the kernel recorded (cancelled, or recovery_required when an interrupted action's effect is unknown).
+            try: status,data=self.state.load(rid)
+            except Exception: status,data='cancelled',{}
+            self.emit('finished',run_id=rid,status=status if status in ('cancelled','recovery_required') else 'cancelled',reason=data.get('reason') or 'Inspect workspace before retry.'); raise
         except Exception as exc: self.emit('finished',run_id=rid,status='failed',reason=type(exc).__name__)
         finally:
             await tools.close(); await p.close()
@@ -262,6 +398,7 @@ class Service:
         if self.active and not self.active.done(): self.active.cancel()
         if self.active: await asyncio.gather(self.active,return_exceptions=True)
         if self.index: self.index.close()
+        if self.web: await self.web.close()
         self.state.close()
         os.close(self.lock_fd)
 

@@ -59,12 +59,14 @@ class Executor:
         self.root,self.mode,self.image=root,mode,image
         # Operator-approved extra read-only paths for the sandbox (toolchains under the hidden home directory).
         self.read_paths=tuple(read_paths)
+        # Workspace paths the run pins for verification (set by the kernel): read-only inside sandboxed commands (Q03).
+        self.protected=()
         self._probe=None
     async def _sandboxed(self,argv,timeout,limit=CAPTURE):
         fd=os.memfd_create('agent-harness-seccomp')
         os.write(fd,sandbox.seccomp_filter()); os.lseek(fd,0,os.SEEK_SET)
         unit=sandbox.unit_name()
-        try: return await subprocess_run(sandbox.command(self.root,argv,fd,unit,self.read_paths),self.root,timeout,sandbox.host_env(),limit,pass_fds=(fd,))
+        try: return await subprocess_run(sandbox.command(self.root,argv,fd,unit,self.read_paths,self.protected),self.root,timeout,sandbox.host_env(),limit,pass_fds=(fd,))
         finally:
             os.close(fd)
             # Cgroup-level kill of anything still in the scope (no-op when the scope already ended).
@@ -116,7 +118,7 @@ class Executor:
             if not (await self.verified())['verified_isolation']: raise RuntimeError('Sandbox unavailable: '+self._probe['reason'])
             fd=os.memfd_create('agent-harness-seccomp'); os.write(fd,sandbox.seccomp_filter()); os.lseek(fd,0,os.SEEK_SET)
             unit=sandbox.unit_name()
-            try: return await asyncio.create_subprocess_exec(*sandbox.command(self.root,argv,fd,unit,self.read_paths),cwd=self.root,env=sandbox.host_env(),pass_fds=(fd,),**pipes,**group),unit
+            try: return await asyncio.create_subprocess_exec(*sandbox.command(self.root,argv,fd,unit,self.read_paths,self.protected),cwd=self.root,env=sandbox.host_env(),pass_fds=(fd,),**pipes,**group),unit
             finally: os.close(fd)  # the child holds its own copy until bwrap has loaded the filter
         raise RuntimeError(f'execution backend {self.mode!r} cannot run a language server')
     async def stop(self,proc,unit=None):

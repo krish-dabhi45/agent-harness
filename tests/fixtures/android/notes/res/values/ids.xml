@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <item type="id" name="home_title"/><item type="id" name="opened_at"/><item type="id" name="new_note"/><item type="id" name="note_row"/>
+  <item type="id" name="empty_label"/><item type="id" name="open_settings"/><item type="id" name="upgrade"/>
+  <item type="id" name="title_input"/><item type="id" name="body_input"/><item type="id" name="save"/><item type="id" name="cancel"/>
+  <item type="id" name="detail_title"/><item type="id" name="detail_body"/><item type="id" name="delete"/>
+  <item type="id" name="dark_mode"/><item type="id" name="require_pin"/><item type="id" name="pin_input"/><item type="id" name="set_pin"/>
+  <item type="id" name="pin_error"/><item type="id" name="pin_status"/><item type="id" name="open_about"/><item type="id" name="reset"/>
+  <item type="id" name="open_help"/><item type="id" name="show_tips"/><item type="id" name="hidden_link"/><item type="id" name="faq_item"/>
+  <item type="id" name="support_email"/><item type="id" name="support_status"/><item type="id" name="support_send"/><item type="id" name="help_scroll"/><item type="id" name="help_banner"/>
+  <item type="id" name="about_name"/><item type="id" name="about_text"/>
+</resources>

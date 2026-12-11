@@ -1,7 +1,7 @@
 # Agent Harness — production engineering implementation specification
 
 **Revision:** 1.0 · 2026-12-09  
-**Audience:** Claude Code or another autonomous coding agent implementing the product; human maintainer approving decisions and releases.  
+**Audience:** An autonomous coding agent implementing the product; human maintainer approving decisions and releases.  
 **Starting point:** supplied `agent-harness-v0.2.0.zip`, Python package `agent_harness`.  
 **Status:** requirements and engineering plan, not a claim that the described future system has been implemented.  
 **Normative language:** MUST = release requirement; SHOULD = default unless a documented trade-off is approved; MAY = optional extension. All numeric targets below are proposed engineering acceptance thresholds unless explicitly marked measured. The maintainer can revise targets through a recorded decision, not by silently weakening tests.
@@ -299,6 +299,44 @@ Fetch contract `url, max_bytes, timeout, accepted_types, source_id?`; result `re
 
 WEB01–WEB06: mock HTTP for search and real controlled local fixture via explicit dev-local grant; redirects, DNS rebinding and private IP denial (including IPv6 and encoded forms); oversized/decompression/timeout/invalid TLS; duplicate results, cache freshness, source attribution; web prompt injection cannot trigger unauthorized action; live approved search and fetch with actual source evidence for both provider paths where supported. No key => exact config blocker, not fake output.
 
+#### 12.1a Amendment 2026-12-10: production web intelligence (maintainer directive; implemented in ADR-0010)
+
+- **Default search:** Exa and Parallel through their official hosted MCP servers replace Brave as the default search. Brave remains only an optional operator-keyed adapter, and no paid subscription is required.
+- **Endpoints and tools:** `https://mcp.exa.ai/mcp` (`web_search_exa`, `web_fetch_exa`) and Parallel's current unified `https://mcp.parallel.ai/mcp?tools=web_search,web_fetch`, which supersedes the legacy `search.parallel.ai/mcp`.
+- **Access:** anonymous by default; a provider's key is used only with explicit operator opt-in.
+- **Transport:** the official Python MCP SDK, pinned. Arguments are validated against the discovered schemas, and only the allowlisted tools are called.
+- **Search contract:** `web_search(query, purpose ∈ {technical, documentation, design_research, application_research}, provider ∈ {auto, exa, parallel}, count ≤ 10)`.
+  - `auto` means Exa (provisional default), then Parallel.
+  - Fallback is deterministic, on rate limit, unavailability, timeout, malformed or empty results, within the deadline and the per-run query budget.
+  - An explicit provider never falls back, and a query is never sent to both providers.
+- **Fetch:** `web_fetch` is the direct SSRF-safe HTTP retrieval above. Provider extraction (Exa or Parallel) is used only after the same URL policy and is labelled as provider-extracted, distinct from original responses and search excerpts.
+- **Context7 and TinyFish:** evaluated, not integrated, until a baseline evaluation shows a concrete benefit.
+- **Out of scope here:** browser, Android, OCR, image generation and crawling remain outside P4.1/P4.2.
+
+MCP-W01–W20 (defined with this amendment; mapping to tests in ADR-0010):
+- **Protocol:**
+  - W01 protocol negotiation and session.
+  - W02 discovery with tool allowlist.
+  - W03 schema-validated arguments.
+  - W04 JSON and W05 SSE responses.
+  - W06 request correlation.
+  - W07 connection reuse.
+  - W08 total deadline and cancellation notice.
+  - W09 response size bound.
+  - W10 fixed https endpoints and cross-origin redirect refusal.
+- **Fallback and limits:**
+  - W11 rate limit → fallback and cooldown.
+  - W12 unavailable/5xx/tool error → fallback.
+  - W13 empty and malformed results → classified fallback.
+  - W14 explicit provider without fallback; query budget.
+- **Data, access and provenance:**
+  - W15 outbound data hygiene (no secrets, paths, transcripts or session metadata).
+  - W16 anonymous by default, key only on opt-in, never in a URL.
+  - W17 provenance and no invented metadata.
+  - W18 destination policy for direct fetch and provider extraction.
+  - W19 journal, artifact and history discoverability.
+- **Live:** W20 live anonymous smoke for both providers (opt-in).
+
 ### 12.2 Browser interaction
 
 Use persistent Playwright Python browser worker, per-task browser context with isolated profile, no user's normal cookies/password manager, explicit approved login path. Launch only if needed; install browser runtime through resolver. Contract: `browser.open`, `navigate`, `snapshot`, `screenshot`, `click`, `type`, `select`, `scroll`, `wait`, `evaluate_readonly` (restricted safe implementation; arbitrary page JS requires explicit permission), `close`. Each result includes page/context ID, URL, navigation generation, screenshot ID, viewport, device scale, accessibility snapshot/DOM refs, errors, action trace. Prefer role/name/label/testid locators and explicit waits over sleeps or repeated vision coordinates. Bound response text, screenshot dimensions and open pages. Track iframes, dialogs, navigation, downloads; no external submissions, purchases or logins without user approval. Browser egress all requests including redirects, WebSocket, subresources via policy proxy; disable unsafe protocols, local file access and downloads by default. Test public browsing separately from isolated target app localhost with explicit domain/port allow grant. Keep dev server in sandbox, approved port bridge only, no exposing arbitrary host ports. Clean contexts and processes on cancel/deadline. Record screenshots, accessibility snapshot, console and network errors as evidence; no fake screenshot.
@@ -428,10 +466,12 @@ Do not start all components simultaneously. Each phase produces working incremen
 | 1 — Safe kernel | P1.1 shared config/policy across CLI/IDE, default read-only; P1.2 typed tool/result/model events and errors; P1.3 action journal + state machine + cancellation/recovery; P1.4 patch/undo/version conflicts and scheduler; P1.5 independent verification gate and budget; P1.6 secret/path policy and sandbox backend probe/test | K01–K08, T01–T10, ST core, Q01–Q08, security suite for enabled paths; command execution remains disabled until backend verified. |
 | 2 — Provider and context | P2.1 pin SDKs, implement exact capability profiles/stream/continuation; P2.2 retries/usage/credentials; P2.3 live provider smoke when authorized; P2.4 shared discovery/ignore, incremental watcher, FTS/AST/edges; P2.5 LSP integration; P2.6 token budgets, compaction, caching | M/C/I tests; both actual provider runs required for live claim; no warm full scans; context evidence. |
 | 3 — Tool recovery | P3.1 harden offline resolver; P3.2 approved online download and policy; P3.3 sandbox provisioning/cache/lock; P3.4 npm/native capability adapters and project install handling | DPT tests, real dependency install/crop fixture, no unapproved host mutation. |
-| 4 — Web and perception | P4.1 search adapters + source evidence; P4.2 fetch with enforced egress/SSRF; P4.3 browser worker with real fixture; P4.4 native image artifacts/vision; P4.5 device adapter and fusion | WEB/V tests, real browser screenshots, live vision when approved, device proof or explicit blocker. |
+| 4 — Web and perception | P4.1 search adapters + source evidence (amended 2026-12-10: Exa + Parallel hosted MCP, section 12.1a); P4.2 fetch with enforced egress/SSRF; P4.3 browser worker with real fixture; P4.4 native image artifacts/vision; P4.5 device adapter and fusion | WEB/V tests, real browser screenshots, live vision when approved, device proof or explicit blocker. |
 | 5 — IDE product | P5.1 protocol v2/session/event replay; P5.2 host trust/grant broker and credentials; P5.3 chat/plan/context/diff/undo/approval; P5.4 logs/evidence/history/settings; P5.5 real extension host and VSIX; P5.6 CLI/headless parity | IDE01–IDE08, installed extension screenshot, real user workflow, no unsafe message path. Can develop UI incrementally in earlier phases. |
 | 6 — Extensibility and domain packs | P6.1 skills/instructions/hooks and optional MCP; P6.2 scoped subagents only if justified; P6.3 repository/backend/research/data tasks; P6.4 reference-app exploration and original design workflow; P6.5 build/run/behavior verification, optional App Factory reuse after audit | X/CAP/APP tests, at least real non-UI task and real app build with screenshots/ledger; unknowns visible. |
 | 7 — Performance and release | P7.1 end-to-end instrumentation and benchmarks; P7.2 optimize measured bottlenecks; P7.3 comparative pilots/full agreed eval; P7.4 regression/security review, packaging/rollback, release docs | PERF/BENCH reports, mandatory release checklist; no fabricated competitor claim. |
+
+Order amendment (maintainer, 2026-12-10): P4.5 (Android device adapter) and the reference-app auditing half of P6.4 (autonomous exploration, persisted evidence, structured PRD) are promoted ahead of P4.3/P4.4; see ADR-0011. The design half of P6.4 (original UI/UX), P6.5 functional parity/build verification, project dependency provisioning, P4.3 browser verification and iOS execution remain mandatory and unchanged in scope.
 
 Priority rules: if live provider credentials absent, continue fixture-driven work and mark M07 blocked; if OS sandbox absent, keep execution disabled, implement/test contract in disposable CI environment only with authorized backend; if device unavailable, do browser and fixture work, do not claim Android parity; if external dependency denied, use approved alternative or report blocker. No work should be blocked by optional App Factory source. At each phase stop before irreversible/security-sensitive decision not authorized, request exact required input, continue independent work.
 

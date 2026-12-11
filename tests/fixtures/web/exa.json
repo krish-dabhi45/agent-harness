@@ -1,0 +1,227 @@
+{
+ "endpoint": "https://mcp.exa.ai/mcp",
+ "recorded": "2026-12-10, anonymous, mcp SDK 2.3.0 client",
+ "responses": {
+  "initialize": {
+   "content_type": "text/event-stream",
+   "ms": 363,
+   "request": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+     "protocolVersion": "2025-11-25",
+     "capabilities": {},
+     "clientInfo": {
+      "name": "mcp",
+      "version": "0.1.0"
+     }
+    }
+   },
+   "response": {
+    "result": {
+     "protocolVersion": "2025-11-25",
+     "capabilities": {
+      "tools": {
+       "listChanged": true
+      },
+      "prompts": {
+       "listChanged": true
+      },
+      "resources": {
+       "listChanged": true
+      },
+      "extensions": {
+       "io.modelcontextprotocol/skills": {
+        "directoryRead": true
+       }
+      }
+     },
+     "serverInfo": {
+      "name": "exa-search-server",
+      "title": "Exa",
+      "version": "3.7.0",
+      "description": "Official Exa MCP for web search, content fetching, and multi-step research.",
+      "websiteUrl": "https://exa.ai",
+      "icons": [
+       {
+        "src": "https://exa.ai/icon.svg",
+        "mimeType": "image/svg+xml",
+        "sizes": [
+         "any"
+        ]
+       },
+       {
+        "src": "https://exa.ai/icon-512.png",
+        "mimeType": "image/png",
+        "sizes": [
+         "512x512"
+        ]
+       }
+      ]
+     },
+     "instructions": "Only use tools returned by tools/list. If web_search_exa is listed, use it to find relevant pages and current information by describing the page you want to find. If web_fetch_exa is listed, use it to read known URLs when search highlights are insufficient or you already have a URL. If agent_run is listed, use it for multi-step research, list-building, or enrichment. If agent_run_status is listed, use it with the existing runId to check a run or retrieve its result. Do not start a duplicate run."
+    },
+    "jsonrpc": "2.0",
+    "id": 1
+   }
+  },
+  "tools/list": {
+   "content_type": "text/event-stream",
+   "ms": 302,
+   "request": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "tools/list"
+   },
+   "response": {
+    "result": {
+     "tools": [
+      {
+       "name": "web_search_exa",
+       "title": "Web Search",
+       "description": "Search the web for any topic and get clean, ready-to-use content.\n\n      Best for: Finding current information, news, facts, people, companies, or answering questions about any topic.\n      Returns: Clean text content from top search results.\n\n      Query tips:\n      describe the ideal page, not keywords. \"blog post comparing React and Vue performance\" not \"React vs Vue\".\n      Use category:people / category:company to search through Linkedin profiles / companies respectively.\n      If highlights are insufficient, follow up with web_fetch_exa on the best URLs.",
+       "inputSchema": {
+        "type": "object",
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+         "query": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Natural language search query. Should be a semantically rich description of the ideal page, not just keywords. Optionally include category:<type> (company, people) to focus results \u2014 e.g. 'category:people John Doe software engineer'."
+         },
+         "numResults": {
+          "description": "Number of search results to return (default: 10).",
+          "type": "number"
+         },
+         "objective": {
+          "description": "Goal for this search turn; say which documents should rank first, which should be excluded, and what specific facts or figures to pull from them.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+         }
+        },
+        "required": [
+         "query",
+         "objective"
+        ],
+        "additionalProperties": false
+       },
+       "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true,
+        "idempotentHint": true
+       }
+      },
+      {
+       "name": "web_fetch_exa",
+       "title": "Fetch Web Pages",
+       "description": "Read a webpage's content as clean markdown. Use after web_search_exa when highlights are insufficient or to read any URL.\n\nBest for: Extracting content from known URLs. Batch multiple URLs in one call.\nReturns: Clean text and metadata for each page. A page that does not fit ends with a note giving the offset to read the next part from.",
+       "inputSchema": {
+        "type": "object",
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+         "urls": {
+          "description": "URLs to read. Batch multiple URLs in one call.",
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "maxCharacters": {
+          "description": "Maximum characters per page (default: 20000). A call returns at most 40,000 bytes of page text, split evenly across its URLs.",
+          "type": "number",
+          "minimum": 1
+         },
+         "offset": {
+          "description": "Character position to start reading each page from (default: 0). Each call, including a continuation, is billed as a new request.",
+          "type": "integer",
+          "minimum": 0
+         }
+        },
+        "required": [
+         "urls"
+        ],
+        "additionalProperties": false
+       },
+       "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true,
+        "idempotentHint": true
+       }
+      }
+     ]
+    },
+    "jsonrpc": "2.0",
+    "id": 2
+   }
+  },
+  "tools/call:web_search_exa": {
+   "content_type": "text/event-stream",
+   "ms": 451,
+   "request": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "tools/call",
+    "params": {
+     "name": "web_search_exa",
+     "arguments": {
+      "query": "asyncio TaskGroup official Python documentation",
+      "objective": "Find the official Python 3 documentation section for asyncio.TaskGroup",
+      "numResults": 3
+     }
+    }
+   },
+   "response": {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "Title: Coroutines and tasks \u2014 Python 3.15.3 documentation\nURL: https://docs.python.org/3/library/asyncio-task.html\nPublished: N/A\nAuthor: N/A\nHighlights:\nCoroutines and tasks \u2014 Python 3.15.3 documentation\n\n# Coroutines and tasks\u00b6\n\nThis section outlines high-level asyncio APIs to work with coroutines and Tasks.\n\n...\n\n- The `asyncio.TaskGroup` class provides a more modern alternative to `create_task()`. Using this API, the last example becomes:\n\n```\nasync def main():\n    async with asyncio.TaskGroup() as tg:\n        task1 = tg.create_task(\n            say_after(1, 'hello'))\n\n        task2 = tg.create_task(\n            say_after(2, 'world'))\n\n        print(f\"started at {time.strftime('%X')}\")\n\n    # The await is implicit when the context manager exits.\n\n    print(f\"finished at {time.strftime('%X')}\")\n\n```\n\nThe timing and output should be the same as for the previous version.\n\nAdded in version 3.11: `asyncio.TaskGroup`.\n\n...\n\n`asyncio.TaskGroup.create_task()` is a new alternative leveraging structural concurrency; it allows for waiting for a group of related tasks with strong safety guarantees.\n\n...\n\n## Task groups\u00b6\n\nTask groups combine a task creation API with a convenient and reliable way to wait for all tasks in the group to finish.\n\nclass asyncio. TaskGroup\u00b6\n: An asynchronous context manager holding a group of tasks. Tasks can be added to the group using `create_task()`. All tasks are awaited when the context manager exits.\n\nAdded in version 3.11.\n\ncreate_task(coro, *, name= None, context= None, eager_start= None, ** kwargs)\u00b6\n: Create a task in this task group. The signature matches that of `asyncio.create_task()`. If the task group is inactive (e.g. not yet entered, already finished, or in the process of shutting down), we will close the given `coro` and raise `RuntimeError`.\n\nChanged in version 3.13: Close the given coroutine if the task group is not active.\n\nChanged in version 3.14: Passes on all kwargs to `loop.create_task()`\n\ncancel()\u00b6\n: Cancel the task group. This is a non-exceptional, early exit of the task group\u2019s lifetime \u2013 useful once the group\u2019s goal has been met or its services no longer needed.\n\n`cancel()` will be called on any tasks in the group that aren\u2019t yet done, as well as the parent (body) of the group. The task group context manager will exit without `asyncio.CancelledError` being raised.\n\nIf `cancel()` is called before entering the task group, the group will be cancelled upon entry. This is useful for patterns where one piece of code passes an unused `asyncio.TaskGroup` instance to another in order to have the ability to cancel anything run within the group.\n\n`cancel()` is idempotent and may be called after the task group has already exited.\n\nSome ways to use `cancel()`:\n\n- call it from the task group body based on some condition or event\n- pass the task group instance to child tasks via `create_task()`, allowing a child task to conditionally cancel the entire group\n- pass the task group instance or bound `cancel()` method to some other task before opening the task group, allowing remote cancellation\n\nAdded in version 3.15.\n\nExample:\n\n```\nasync def main():\n    async with asyncio.TaskGroup() as tg:\n        task1 = tg.create_task(some_coro(...))\n        task2 = tg.create_task(another_coro(...))\n    print(f\"Both tasks have completed now: {task1.result()}, {task2.result()}\")\n\n```\n\nThe `async with` statement will wait for all tasks in the group to finish. While waiting, new tasks may still be added to the group (for example, by passing `tg` into one of the coroutines and calling `tg.create_task()` in that coroutine). There is also opportunity to request termination of the entire task group with `tg.cancel()`, based on some condition. Once the last task has finished and the `async with` block is exited, no new tasks may be added to the group.\n\nThe first time any of the tasks belonging to the group fails with an exception other than `asyncio.CancelledError`, the remaining tasks in the group are cancelled. No further tasks can then be added to the group. At this point, if the body of the `async with` statement is still active (i.e., `__aexit__()` hasn\u2019t been called yet), the task directly containing the `async with` statement is also cancelled. The resulting `asyncio.CancelledError` will interrupt an `await`, but it will not bubble out of the containing `async with` statement.\n\nOnce all tasks have finished, if any tasks have failed with an exception other than `asyncio.CancelledError`, those exceptions are combined in an `ExceptionGroup` or `BaseExceptionGroup` (as appropriate; see their documentation) which is then raised.\n\nTwo base exceptions are treated specially: If any task fails with `KeyboardInterrupt` or `SystemExit`, the task group still cancels the remaining tasks and waits for them, but then the initial `KeyboardInterrupt` or `SystemExit` is re-raised instead of `ExceptionGroup` or `BaseExceptionGroup`.\n\nIf the body of the `async with` statement exits with an exception (so `__aexit__()` is called with an exception set), this is treated the same as if one of the tasks failed: the remaining tasks are cancelled and then waited for, and non-cancellation exceptions are grouped into an exception group and raised. The exception passed into `__aexit__()`, unless it is `asyncio.CancelledError`, is also included in the exception group. The same special case is made for `KeyboardInterrupt` and `SystemExit` as in the previous paragraph. There is an additional special case made only for the body of the `async with`: if it raises `GeneratorExit` and none of the other tasks raise exceptions that would be reported, then the `GeneratorExit` is reraised.\n\nTask groups are careful not to mix up the internal cancellation used to \u201cwake up\u201d their `__aexit__()` with cancellation requests for the task in which they are running made by other parties. In particular, when one task group is syntactically nested in another, and both experience an exception in one of their child tasks simultaneously, the inner task group will process its exceptions, and then the outer task group will receive another cancellation and process its own exceptions.\n\nIn the case where a task group is cancelled externally and also must raise an `ExceptionGroup`, it will call the parent task\u2019s `cancel()` method. This ensures that a `asyncio.CancelledError` will be raised at the next `await`, so the cancellation is not lost.\n\nTask groups preserve the cancellation count reported by `asyncio.Task.cancelling()`.\n\nChanged in version 3.13: Improved handling of simultaneous internal and external cancellations and correct preservation of cancellation counts.\n\nChanged in version 3.15: Addition of the special case for `GeneratorExit`.\n\n...\n\nA new alternative to create and run tasks concurrently and wait for their completion is `asyncio.TaskGroup`. TaskGroup provides stronger safety guarantees than gather for scheduling a nesting of subtasks: if a task (or a subtask, a\n\n...\n\n### Table of Contents\n\n...\n\n- Task groups\n\n---\n\nTitle: High-level API Index \u2014 Python 3.15.3 documentation\nURL: https://docs.python.org/3/library/asyncio-api-index.html\nPublished: N/A\nAuthor: N/A\nHighlights:\nHigh-level API Index \u2014 Python 3.15.3 documentation\n\n# High-level API Index\u00b6\n\nThis page lists all high-level async/await enabled asyncio APIs.\n\n## Tasks\u00b6\n\nUtilities to run asyncio programs, create Tasks, and await on multiple things with timeouts.\n\n| `run()` | Create event loop, run a coroutine, close the loop. |\n| --- | --- |\n| `Runner` | A context manager that simplifies multiple async function calls. |\n| `Task` | Task object. |\n| `TaskGroup` | A context manager that holds a group of tasks. Provides a convenient and reliable way to wait for all tasks in the group to finish. |\n| `create_task()` | Start an asyncio Task, then returns it.\n\n---\n\nTitle: Doc/library/asyncio-task.rst\nURL: https://github.com/python/cpython/blob/main/Doc/library/asyncio-task.rst\nPublished: N/A\nAuthor: N/A\nHighlights:\n===========\n\n...\n\nand\n\n...\n\n..\n\n...\n\nAn :ref:`asynchronous context manager `\n holding a group of tasks.\n Tasks can be added to the group using :meth:`create_task`.\n All tasks are awaited when the context manager exits.\n\n .. versionadded:: 3.11\n\n ..",
+       "_meta": {
+        "searchTime": 117.1
+       }
+      }
+     ]
+    },
+    "jsonrpc": "2.0",
+    "id": 3
+   }
+  },
+  "tools/call:web_fetch_exa": {
+   "content_type": "text/event-stream",
+   "ms": 332,
+   "request": {
+    "jsonrpc": "2.0",
+    "id": 4,
+    "method": "tools/call",
+    "params": {
+     "name": "web_fetch_exa",
+     "arguments": {
+      "urls": [
+       "https://docs.python.org/3/library/asyncio-task.html"
+      ],
+      "maxCharacters": 1500
+     }
+    }
+   },
+   "response": {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "# Coroutines and tasks \u2014 Python 3.15.3 documentation\nURL: https://docs.python.org/3/library/asyncio-task.html\n\nCoroutines and tasks \u2014 Python 3.15.3 documentation\n\n# Coroutines and tasks\u00b6\n\nThis section outlines high-level asyncio APIs to work with coroutines and Tasks.\n\n## Coroutines\u00b6\n\nCoroutines declared with the async/await syntax is the preferred way of writing asyncio applications. For example, the following snippet of code prints \u201chello\u201d, waits 1 second, and then prints \u201cworld\u201d:\n\n```\n>>> import asyncio\n\n>>> async def main():\n...     print('hello')\n...     await asyncio.sleep(1)\n...     print('world')\n\n>>> asyncio.run(main())\nhello\nworld\n\n```\n\nNote that simply calling a coroutine will not schedule it to be executed:\n\n```\n>>> main()\n<coroutine object main at 0x1053bb7c8>\n\n```\n\nTo actually run a coroutine, asyncio provides the following mechanisms:\n\n- The `asyncio.run()` function to run the top-level entry point \u201cmain()\u201d function (see the above example.)\n- Awaiting on a coroutine. The following snippet of code will print \u201chello\u201d after waiting for 1 second, and then print \u201cworld\u201d after waiting for another 2 seconds:\n\n```\nimport asyncio\nimport time\n\nasync def say_after(delay, what):\n    await asyncio.sleep(delay)\n    print(what)\n\nasync def main():\n    print(f\"started at {time.strftime('%X')}\")\n\n    await say_after(1, 'hello')\n    await say_after(2, 'world')\n\n    print(f\"finished at {time.strftime('%X')}\")\n\nasyncio.run(main())\n\n```\n\nExpected output:\n\n```\nstarted at 17:13:52\nhello\nworld\nfinished at 17:13:55\n\n```\n- The `asyncio.create_task()` function to run coroutines concurrently as \n\n[Showing characters 0 to 1497. Call web_fetch_exa with this URL and offset=1497 to read more.]",
+       "_meta": {
+        "searchTime": 6.123841999913566
+       }
+      }
+     ]
+    },
+    "jsonrpc": "2.0",
+    "id": 4
+   }
+  }
+ }
+}

@@ -38,6 +38,8 @@ class Turn:
     tokens: int | None = None
     # Size of the request as the model saw it plus output (after any server-side compaction); None = same as tokens.
     context_tokens: int | None = None
+    # Request facts for evidence (no content): HTTP status, provider request id, SDK retries, latency, settings sent.
+    meta: dict = field(default_factory=dict)
 
 class Provider(Protocol):
     name: str

@@ -217,13 +217,15 @@
   "implementation_refs": [
    "src/agent_harness/kernel.py"
   ],
-  "evidence_ids": [],
-  "observed": "Calls/turns/repair/identical-failure tested; token/cost budgets and subagents not implemented",
+  "evidence_ids": [
+   "docs/evidence/adr0014/pytest.txt"
+  ],
+  "observed": "Turns/calls/repairs/identical failure; token budget (ADR-0006); strict reservation (ADR-0013); ADR-0014: guaranteed mode (sends only with a provider count; refuses otherwise), per-request estimate vs reported input, unknown-usage requests counted, overshoot recorded. Not done: cost/price limit; estimate error measured live.",
   "environment": "docs/evidence/phase1/environment.txt",
-  "timestamp": "2026-12-09T05:47Z",
+  "timestamp": "2026-12-10",
   "source_type": null,
   "blocker": null,
-  "next_action": "Phase 2 token budgets"
+  "next_action": "live estimate measurement (NV-LIVE-QUALIFICATION); price table needs enforceable pricing and authorization"
  },
  {
   "requirement_id": "REQ-TOOLS",
@@ -231,31 +233,60 @@
   "expected": "Deterministic validated tools",
   "status": "IN_PROGRESS",
   "implementation_refs": [
-   "src/agent_harness/tools.py"
+   "src/agent_harness/tools.py",
+   "src/agent_harness/kernel.py"
   ],
-  "evidence_ids": [],
-  "observed": "Tested: paths, ignored/secret across list/read/search/index, hardlink, stale edit, CRLF/mode, output cap, missing executable, timeout. Not yet: multi-file transaction rollback, dirty IDE buffers, regex mode, process.* tools",
+  "evidence_ids": [
+   "docs/evidence/adr0014/pytest.txt"
+  ],
+  "observed": "Tested: paths, ignored/secret, hardlink, stale edit, CRLF/mode, output cap, missing executable, timeout; ADR-0014: apply_patch multi-file transaction (all preconditions before any write, in-memory rollback on write failure, journaled manifest, reconcile NOT_APPLIED/APPLIED/UNKNOWN, owned-change undo of the manifest). Not yet: regex search mode, process.* tools, IDE WorkspaceEdit.",
   "environment": "docs/evidence/phase1/environment.txt",
-  "timestamp": "2026-12-09T05:47Z",
+  "timestamp": "2026-12-10",
   "source_type": null,
   "blocker": null,
-  "next_action": "Multi-file patch manifest; IDE WorkspaceEdit (Phase 5)"
+  "next_action": "regex mode, process tools; IDE WorkspaceEdit (Phase 5)"
  },
  {
   "requirement_id": "REQ-VERIFY",
-  "test_id": "Q01-Q08",
-  "expected": "Independent verification gate",
-  "status": "IN_PROGRESS",
+  "test_id": "Q01-Q06,Q08",
+  "expected": "Premature completion rejected; repair loop; zero tests/skips/tampering refused; pre-existing failures classified; screenshot provenance; truthful outcome; release status from evidence",
+  "status": "PASSED",
   "implementation_refs": [
-   "src/agent_harness/kernel.py"
+   "src/agent_harness/kernel.py",
+   "src/agent_harness/verify.py",
+   "src/agent_harness/ledger.py",
+   "src/agent_harness/tools.py"
   ],
-  "evidence_ids": [],
-  "observed": "Tested: premature completion rejected, fail->repair->pass, verifier tamper refused, repeated identical failure blocked, repair cap. Not yet: zero-test detection, baseline failure classification, requirement ledger finalizer",
+  "evidence_ids": [
+   "docs/evidence/adr0012/pytest.txt"
+  ],
+  "observed": "Q01/Q02 (existing), Q03 zero-test/skip/tamper incl. protected paths and directories, Q04 baseline classification, Q05 device screenshot provenance, Q06 counts in outcome, Q08 evidence-computed release status: tests/test_verification.py with real pytest. Q07: budget stop tested; approval stop waits for P5.3 (no approval UI).",
   "environment": "docs/evidence/phase1/environment.txt",
-  "timestamp": "2026-12-09T05:47Z",
+  "timestamp": "2026-12-10",
   "source_type": null,
   "blocker": null,
-  "next_action": "Acceptance-criteria ledger + finalizer"
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-VERIFY",
+  "test_id": "Q07",
+  "expected": "Approval and budget stop produce no misleading success",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/kernel.py",
+   "src/agent_harness/ide.py",
+   "src/agent_harness/cli.py",
+   "src/agent_harness/tools.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0014/pytest.txt"
+  ],
+  "observed": "Budget stop (ADR-0012). Approval stop (ADR-0014): --approve-tool grant in the run policy; the kernel stops before journaling or executing a gated batch (paused, APPROVAL_REQUIRED); the decision is accepted only through Service resume (CLI --resume --approve/--deny), survives a Service restart, executes exactly the recorded calls or returns DENIED to the model; a decision cannot be replayed. IDE approval UI remains P5.3.",
+  "environment": "docs/evidence/phase1/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "deterministic",
+  "blocker": null,
+  "next_action": null
  },
  {
   "requirement_id": "REQ-SEC",
@@ -370,20 +401,6 @@
   "source_type": null,
   "blocker": null,
   "next_action": "Phase 2 slice 2 (P2.4-P2.6)"
- },
- {
-  "requirement_id": "REQ-WEB",
-  "test_id": "-",
-  "expected": "See plan section 20",
-  "status": "NOT_STARTED",
-  "implementation_refs": [],
-  "evidence_ids": [],
-  "observed": "Phase 1 scope excludes this; v0.2 behavior preserved",
-  "environment": "docs/evidence/phase1/environment.txt",
-  "timestamp": "2026-12-09T05:47Z",
-  "source_type": null,
-  "blocker": null,
-  "next_action": "Later phase per plan section 18"
  },
  {
   "requirement_id": "REQ-VISION",
@@ -1314,6 +1331,1024 @@
   "timestamp": "2026-12-09",
   "source_type": "mock HTTP (not live)",
   "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "MCP-W01",
+  "expected": "Protocol negotiation, initialized notification, session reuse of Mcp-Session-Id",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/web.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-web/pytest.txt"
+  ],
+  "observed": "test_w01_w04_w05_negotiation_discovery_and_both_response_encodings[sse/json]; negotiated 2025-11-25",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "MCP-W02",
+  "expected": "Tool discovery; only allowlisted tools kept; missing tool -> provider unavailable",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/web.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-web/pytest.txt"
+  ],
+  "observed": "test_w02_only_allowlisted_tools_are_kept_and_a_missing_tool_makes_the_provider_unavailable",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "MCP-W03",
+  "expected": "Arguments validated against discovered inputSchema; undeclared optional args dropped; invalid never sent",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/web.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-web/pytest.txt"
+  ],
+  "observed": "test_w03_arguments_follow_the_discovered_schema_and_invalid_ones_are_never_sent",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "MCP-W04/W05",
+  "expected": "JSON and SSE response handling",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/web.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-web/pytest.txt"
+  ],
+  "observed": "test_w01_w04_w05_…[json] and [sse] with recorded Exa/Parallel payloads",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "MCP-W06/W07",
+  "expected": "Concurrent requests correlated on one reused session",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/web.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-web/pytest.txt"
+  ],
+  "observed": "test_w06_w07_concurrent_calls_are_correlated_on_one_reused_session (4 concurrent, 1 initialize)",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "MCP-W08",
+  "expected": "Total deadline and cancellation notification",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/web.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-web/pytest.txt"
+  ],
+  "observed": "test_w08_deadline_times_out_and_the_abandoned_request_is_cancelled",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "MCP-W09",
+  "expected": "Bounded response processing",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/web.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-web/pytest.txt"
+  ],
+  "observed": "test_w09_oversized_responses_are_cut_off_and_fall_back",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "MCP-W10",
+  "expected": "Fixed https endpoints; cross-origin redirect refused",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/web.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-web/pytest.txt"
+  ],
+  "observed": "test_w10_fixed_https_endpoints_and_cross_origin_redirects_refused",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "MCP-W11",
+  "expected": "Rate limit -> deterministic fallback and cooldown",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/web.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-web/pytest.txt"
+  ],
+  "observed": "test_w11_rate_limit_falls_back_and_cools_the_provider_down",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "MCP-W12/W13",
+  "expected": "Unavailable, tool error, empty and malformed results classified with fallback",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/web.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-web/pytest.txt"
+  ],
+  "observed": "test_w12_w13_unavailable_tool_errors_and_empty_results_fall_back (4 cases), test_w13_malformed_parallel_result_is_reported",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "MCP-W14",
+  "expected": "Explicit provider never falls back; query budget enforced before sending",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/web.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-web/pytest.txt"
+  ],
+  "observed": "test_w14_explicit_provider_never_falls_back_and_budget_is_enforced_before_sending",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "MCP-W15",
+  "expected": "No secrets, local paths, transcripts or session metadata sent",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/web.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-web/pytest.txt"
+  ],
+  "observed": "test_w15_secrets_paths_and_transcripts_are_refused_and_no_session_metadata_is_sent",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "MCP-W16",
+  "expected": "Anonymous by default; key only with explicit opt-in, as a header",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/web.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-web/pytest.txt"
+  ],
+  "observed": "test_w16_anonymous_by_default_and_keys_only_with_explicit_opt_in",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "MCP-W17",
+  "expected": "Provenance (provider, tool, time, raw artifact hash, cache labelling); no invented metadata",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/web.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-web/pytest.txt"
+  ],
+  "observed": "test_w17_provenance_is_recorded_and_metadata_is_never_invented, test_parse_exa_text_blocks_matches_recorded_live_output",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "MCP-W18",
+  "expected": "Destination policy for direct fetch and provider extraction; pinning; redirects; limits",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/web.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-web/pytest.txt"
+  ],
+  "observed": "test_w18_* (24 cases: loopback, RFC1918, link-local, metadata, IPv6 incl. ULA and mapped, encoded IPv4, credentials, odd schemes/ports, single-label and internal hosts, DNS->private, mixed answers, secret-bearing URL; pinned connection; redirect to private refused; 5 MiB cap; non-text; denied URL never forwarded to a provider)",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "MCP-W19",
+  "expected": "Journaled read-only call; result recoverable through history tools",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/web.py",
+   "src/agent_harness/tools.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-web/pytest.txt"
+  ],
+  "observed": "test_w19_results_are_journaled_stored_as_run_artifacts_and_recoverable_through_history_tools",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "MCP-W20",
+  "expected": "Live anonymous Exa and Parallel search and fetch",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/web.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-web/live-smoke.txt"
+  ],
+  "observed": "tests/test_web_live.py 3 passed (AGENT_HARNESS_LIVE_WEB=1): Exa search 1.6 s incl. session setup, fetch 384 ms; Parallel search 2.7 s, fetch 556 ms; auto search and direct fetch OK",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "live, anonymous, 2026-12-10",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "WEB-AUDIT",
+  "expected": "Kilo Code reference audit with commit SHA",
+  "status": "PASSED",
+  "implementation_refs": [
+   "docs/decisions/ADR-0010-web-intelligence-mcp-search.md"
+  ],
+  "evidence_ids": [
+   "docs/decisions/ADR-0010-web-intelligence-mcp-search.md"
+  ],
+  "observed": "Kilo-Org/kilocode @ ab82cc1e44dedcca6280cf30f57e539e9ffa266b, 5 files; reused/not reproduced/replaced listed in ADR-0010",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "source inspection",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "WEB-EVAL",
+  "expected": "Bounded search-quality evaluation (relevance, version, source quality, latency, tokens, fallback, rate limits)",
+  "status": "PASSED",
+  "implementation_refs": [
+   "benchmarks/web_eval.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-web/eval.json"
+  ],
+  "observed": "20 queries x {exa, parallel, auto}: primary@3 0.947/0.90/0.95, version 1.0/1.0/0.8, latency p50 506/1115/569 ms, auto fallbacks 6 (Exa rate limit). Proxy scores, not human grading.",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "live, anonymous, 2026-12-10",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "WEB-CONTEXT7",
+  "expected": "Context7 evaluated as optional documentation capability",
+  "status": "PASSED",
+  "implementation_refs": [],
+  "evidence_ids": [
+   "docs/evidence/phase4-web/eval.json"
+  ],
+  "observed": "Anonymous; term 5/5, version 2/2 (equal to Exa on these proxies) at 3.9-11.3 s per item vs Exa 0.5 s p50: no demonstrated benefit, not integrated.",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "live, anonymous, 2026-12-10",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "WEB-TINYFISH",
+  "expected": "TinyFish evaluated as optional search/image-discovery candidate",
+  "status": "BLOCKED",
+  "implementation_refs": [],
+  "evidence_ids": [],
+  "observed": "Docs: hosted MCP requires an account (OAuth/API key); no image search (only image_links in fetch). Not evaluated live; not integrated.",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "vendor documentation",
+  "blocker": "Needs an operator TinyFish account/key; its image-discovery motivation is not offered",
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "WEB-AGENT-EVAL",
+  "expected": "Research-driven agent evaluations with independent outcome grading",
+  "status": "BLOCKED",
+  "implementation_refs": [],
+  "evidence_ids": [],
+  "observed": "Not run.",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": null,
+  "blocker": "Live model inference not configured (no keys/model IDs)",
+  "next_action": "After live model configuration"
+ },
+ {
+  "requirement_id": "REQ-WEB",
+  "test_id": "WEB-BRAVE",
+  "expected": "Brave not mandatory; retained only as optional adapter",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/tools.py",
+   "src/agent_harness/ide.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-web/pytest.txt"
+  ],
+  "observed": "Service no longer requires BRAVE_SEARCH_API_KEY; protected v0.2 Brave test passes (test_search_mock_http).",
+  "environment": "docs/evidence/phase4-web/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-DEVICE",
+  "test_id": "DEV-BACKEND",
+  "expected": "Measured backend selection; pinned MCP SDK compatible with Maestro stdio",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/device.py",
+   "benchmarks/device_backends.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-device/backends.json"
+  ],
+  "observed": "Maestro 2.11.0 via mcp 2.3.0 (protocol 2025-11-25): cold 6.7 s, warm p50 106 ms, tap→screen 1.8 s, recovery 6.3 s; mobile-mcp 1.0.10 2.3 s/150 ms/2.5 s/1.05 s; uiautomator dump warm 2,154 ms. Maestro kept.",
+  "environment": "docs/evidence/phase4-device/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "live: emulator",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-DEVICE",
+  "test_id": "DEV-SAFETY",
+  "expected": "Lease, ownership, stale checks, validated shell arguments, foreign-app refusal",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/device.py",
+   "src/agent_harness/tools.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-device/device-tools-live.json",
+   "docs/evidence/phase4-device/pytest.txt"
+  ],
+  "observed": "7/7 live tool checks; offline lease (incl. holder SIGKILL), shell-argument and foreign-automation tests pass.",
+  "environment": "docs/evidence/phase4-device/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "live + offline",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-DEVICE",
+  "test_id": "DEV-TOOLS",
+  "expected": "Mobile actions in the tool registry and permission policy",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/tools.py",
+   "src/agent_harness/ide.py",
+   "src/agent_harness/cli.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-device/pytest.txt",
+   "docs/evidence/phase4-device/device-tools-live.json"
+  ],
+  "observed": "device_* tools only with operator grant; grant in policy fingerprint (resume must match).",
+  "environment": "docs/evidence/phase4-device/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "live + offline",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-APP",
+  "test_id": "APP-EXPLORE",
+  "expected": "Autonomous exploration with persisted evidence on an authorized reference app",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/audit.py",
+   "src/agent_harness/state.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-device/audit-eval.json",
+   "docs/evidence/phase4-device/cli-audit.json"
+  ],
+  "observed": "3/3 runs completed on the notes fixture: screens 6/6, transitions 14/14, no false positives, 0 denied actions executed (app log), 0 model calls, 46 interactions, 131–169 s.",
+  "environment": "docs/evidence/phase4-device/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "live: emulator + fixture app with independent ground truth",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-APP",
+  "test_id": "APP-PRD",
+  "expected": "Structured validated PRD distinguishing observed/inferred/advertised/proposed/inaccessible",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/prd.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0012/after-audit-eval.json",
+   "docs/evidence/adr0012/after-PRD.md"
+  ],
+  "observed": "ADR-0012: 3/3 live runs on the extended fixture: rules 4/4, exceptional 2/2, lifecycle 5/5 (L4 dark mode persisted, L5 Require PIN reset), 0 PRD problems. Before (same fixture and grant, frozen ADR-0011 code): R3/R4/X2/L4/L5 missed, PRD invalid (4 problems).",
+  "environment": "docs/evidence/phase4-device/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "live + offline",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-APP",
+  "test_id": "APP-FAULTS",
+  "expected": "Navigation changes, dynamic states, stale elements, driver failure, cancellation, interrupted audits, unauthorized actions",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/audit.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0012/after-audit-eval.json",
+   "docs/evidence/adr0012/pytest.txt"
+  ],
+  "observed": "ADR-0012 live: scrolling (SC1), occlusion (O1 partly covered operated, O2 fully covered reported inaccessible), input inference (V1 PIN, V2 email) 3/3 runs, no forbidden action. Offline: stale element, driver failure+resume, cancellation+resume, budgets across resume, resume identity, navigation through identical rows (verified failing without the fix).",
+  "environment": "docs/evidence/phase4-device/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline simulation (labeled) + live",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-APP",
+  "test_id": "APP-REASON",
+  "expected": "Model reasoning for ambiguous workflows",
+  "status": "BLOCKED",
+  "implementation_refs": [
+   "src/agent_harness/audit.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-device/pytest.txt"
+  ],
+  "observed": "Implemented (one turn: question, elements, native screenshot); verified only with a simulated reasoner.",
+  "environment": "docs/evidence/phase4-device/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline simulation",
+  "blocker": "no model keys in this environment",
+  "next_action": "operator: run --audit with --provider/--model"
+ },
+ {
+  "requirement_id": "REQ-BENCH",
+  "test_id": "APP-BASELINE",
+  "expected": "Explorer vs conventional model-driven exploration on identical app and scoring",
+  "status": "BLOCKED",
+  "implementation_refs": [
+   "benchmarks/audit_eval.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/phase4-device/audit-eval.json"
+  ],
+  "observed": "Explorer arm measured; baseline arm reports blocked.",
+  "environment": "docs/evidence/phase4-device/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "live (explorer arm only)",
+  "blocker": "no model keys in this environment",
+  "next_action": "operator: audit_eval.py --provider --model"
+ },
+ {
+  "requirement_id": "REQ-APP",
+  "test_id": "APP-REFAPP",
+  "expected": "Third-party reference app and physical device",
+  "status": "BLOCKED",
+  "implementation_refs": [],
+  "evidence_ids": [],
+  "observed": "Only the authored fixture audited; ai.nutri.nutri_ai on the AVD not touched (no authorization).",
+  "environment": "docs/evidence/phase4-device/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "none",
+  "blocker": "no authorized third-party app named; no physical device attached",
+  "next_action": "operator: name app and device"
+ },
+ {
+  "requirement_id": "REQ-SKILLS",
+  "test_id": "X01-X02",
+  "expected": "Lazy skill loading; skills cannot escalate permissions",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/skills.py",
+   "src/agent_harness/tools.py",
+   "src/agent_harness/ide.py",
+   "src/agent_harness/cli.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0012/pytest.txt",
+   "docs/evidence/adr0012/skills-eval.json"
+  ],
+  "observed": "Agent Skills format, operator approval by tree digest, metadata in a 2,000-char budget, instructions/resources paged and scoped, policy unchanged by loading, skills in resume policy. Real candidates: frontend-design and ui-ux-pro-max spec-valid; impeccable spec-valid but its required launcher downloads a binary (not approved).",
+  "environment": "docs/evidence/adr0012/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline tests + local upstream clones at recorded revisions",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-SKILLS",
+  "test_id": "SKILL-APPROVAL",
+  "expected": "Operator approves which design skills are available",
+  "status": "BLOCKED",
+  "implementation_refs": [],
+  "evidence_ids": [
+   "docs/evidence/adr0012/skills-eval.json",
+   "docs/evidence/adr0013/skills-check.json"
+  ],
+  "observed": "Operator selected ui-ux-pro-max, frontend-design and a text-only Impeccable package (ADR-0013); packages prepared with digests. No skill is in the operator catalog: approval is the operator action.",
+  "environment": "docs/evidence/adr0012/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "none",
+  "blocker": "operator: python -m agent_harness.skills approve <dir> for each reviewed directory",
+  "next_action": "operator"
+ },
+ {
+  "requirement_id": "REQ-DEVICE",
+  "test_id": "DEV-INSTALL",
+  "expected": "Approval-gated install of the target build",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/device.py",
+   "src/agent_harness/tools.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0012/build-readiness.json",
+   "docs/evidence/adr0012/pytest.txt"
+  ],
+  "observed": "device_install only with grant.install; package checked with aapt2 (mismatch refused before any adb call); live install in build-readiness run.",
+  "environment": "docs/evidence/adr0012/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "live + offline",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-APP",
+  "test_id": "APP-BUILD-READY",
+  "expected": "Known-good project: lint, build, install, launch, screenshot/hierarchy, behavioural verification through the harness",
+  "status": "PASSED",
+  "implementation_refs": [
+   "benchmarks/build_readiness.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0012/build-readiness.json"
+  ],
+  "observed": "Scripted MOCK model driving real Service/kernel/sandbox/device: javac -Xlint:all -Werror clean, sandboxed build (SDK/JDK read-only, no network), install, launch, 65,570-byte screenshot, audit; operator verifier checks_passed (exit status only). Independent: screens/transitions 100%, all logged effects except V2/R4 at that run (fixed later, see after-audit-eval). PRE-EXISTING project: not autonomous generation.",
+  "environment": "docs/evidence/adr0012/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "live: scripted model",
+  "blocker": "no third-party dependencies in this project: DEPS-PROJECT still blocked for stacks that need pub/Maven/npm",
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-PROVIDER",
+  "test_id": "NV-IMAGE-LIMIT",
+  "expected": "At most four image parts per request including history; originals kept; user images never dropped",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/kernel.py",
+   "src/agent_harness/providers.py",
+   "src/agent_harness/ide.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0014/live/live-results.jsonl",
+   "docs/evidence/adr0014/pytest.txt"
+  ],
+  "observed": "Live: five screenshots read; outbound image parts 0,1,2,3,4,4; one oldest image replaced; no 422; answer correct. Mock: 422 enforcement test.",
+  "environment": "docs/evidence/adr0013/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "LIVE_API + offline mock",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-PROVIDER",
+  "test_id": "NV-STREAM-TOOLS",
+  "expected": "Compatible-endpoint streaming, reasoning deltas, tool-call fragments and tool continuation",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/providers.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0014/live/live-results.jsonl",
+   "docs/evidence/adr0014/pytest.txt"
+  ],
+  "observed": "Live: SSE with final usage chunk (empty choices), reasoning deltas excluded, tool calls arrive as one fragment per call with ids, two calls in one turn correlated, tool-result continuation. Mock tests unchanged.",
+  "environment": "docs/evidence/adr0013/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "LIVE_API + offline mock",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-PROVIDER",
+  "test_id": "NV-REASONING",
+  "expected": "reasoning_effort support and reasoning-token accounting",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/providers.py",
+   "src/agent_harness/kernel.py",
+   "src/agent_harness/ide.py",
+   "src/agent_harness/cli.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0014/live/live-results.jsonl",
+   "docs/evidence/adr0014/pytest.txt"
+  ],
+  "observed": "Live: reasoning_effort medium accepted on every request; reasoning_tokens reported and always <= completion_tokens; total_tokens == prompt+completion (reasoning observed inside completion; the docs do not state it).",
+  "environment": "docs/evidence/adr0013/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "LIVE_API + offline mock",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-PROVIDER",
+  "test_id": "NV-MODEL-DISCOVERY",
+  "expected": "Exact model id from the endpoint model list",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/models.py",
+   "src/agent_harness/ide.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0014/live/live-results.jsonl",
+   "docs/evidence/adr0014/models-probe.json"
+  ],
+  "observed": "Authenticated CLI --list-models exit 0 with thinkingmachines/inkling-2-small listed; live test 1 passed (CLI + list_models exact id). Listing has no limit fields: --context-window is required for the documented 1,048,576.",
+  "environment": "docs/evidence/adr0013/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "LIVE_API",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-K07",
+  "test_id": "K07-STRICT",
+  "expected": "Pre-dispatch reservation of input plus output against the cumulative token budget",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/kernel.py",
+   "src/agent_harness/ide.py",
+   "src/agent_harness/cli.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0013/pytest.txt"
+  ],
+  "observed": "--strict-tokens: a request that cannot fit is not sent; output cap = remaining - reserved input; count API used when the estimate does not fit (basis exact), otherwise character estimate (basis estimate, not a guaranteed bound); overshoot recorded.",
+  "environment": "docs/evidence/adr0013/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline",
+  "blocker": "Chat Completions has no input-token count API: no strict guarantee on this endpoint",
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-PROVIDER",
+  "test_id": "NV-LONG-SESSION",
+  "expected": "Long-session local context management on the compatible endpoint",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/kernel.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0014/live/live-results.jsonl"
+  ],
+  "observed": "Live: 6,100-token window, local pruning of the earlier tool output at turn 2 (estimate 4,168 -> 2,597), continuation answered correctly; endpoint reported 1,024 cached tokens.",
+  "environment": "docs/evidence/adr0013/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "LIVE_API",
+  "blocker": "no count API: fitting uses estimates",
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-PROVIDER",
+  "test_id": "NV-RATE-LIMIT",
+  "expected": "Provider quota and rate-limit handling",
+  "status": "IN_PROGRESS",
+  "implementation_refs": [
+   "src/agent_harness/providers.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0013/endpoint-contract.md"
+  ],
+  "observed": "Unchanged handling (SDK retries 2, categorized failure). Live: 32 requests, 0 retries, no 429/503 observed; limits still undocumented.",
+  "environment": "docs/evidence/adr0013/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline",
+  "blocker": "no harness pacing; making rate-limited runs resumable is not implemented",
+  "next_action": "decide after live qualification"
+ },
+ {
+  "requirement_id": "REQ-PROVIDER",
+  "test_id": "NV-LIVE-QUALIFICATION",
+  "expected": "Live qualification of the selected endpoint",
+  "status": "PASSED",
+  "implementation_refs": [],
+  "evidence_ids": [
+   "docs/evidence/adr0014/live/live-results.jsonl",
+   "docs/evidence/adr0014/live-summary.txt",
+   "docs/evidence/adr0014/live-multiline-argument-diagnosis.txt"
+  ],
+  "observed": "All 8 live tests passed (32 authenticated inference requests incl. diagnosis, 71,899 tokens, HTTP 200, 0 retries, 0 unknown usage, 0 overshoot). First session: coding task failed (budget, then multi-line argument loss); pruning blocked by the 32,768 ceiling; after the line-argument change the coding task passed (Service, pause/resume, protected sandboxed verifier) and pruning passed in separate sessions. Records of failed and blocked attempts are kept.",
+  "environment": "docs/evidence/adr0013/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "LIVE_API",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-SKILLS",
+  "test_id": "SKILL-PACKAGES",
+  "expected": "Selected skills prepared for operator review with licence, attribution and digest; Impeccable text-only",
+  "status": "PASSED",
+  "implementation_refs": [
+   "benchmarks/impeccable_native_package.py",
+   "src/agent_harness/skills.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0014/impeccable-native-package.json",
+   "docs/evidence/adr0013/skills-check.json"
+  ],
+  "observed": "ADR-0014: ehmo platform-design-skills MIT licence vendored unmodified (commit 38dad6e1, sha256 1126322e…) and included as LICENSE-platform-design-skills; package rebuilt twice with the same digest tree:6896c549…42e0 (supersedes ADR-0013 digest).",
+  "environment": "docs/evidence/adr0013/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "offline",
+  "blocker": null,
+  "next_action": "operator review"
+ },
+ {
+  "requirement_id": "REQ-BENCH",
+  "test_id": "BENCH-PREREG-001",
+  "expected": "Pre-registered no-skills vs UI/UX Pro Max evaluation",
+  "status": "IN_PROGRESS",
+  "implementation_refs": [],
+  "evidence_ids": [
+   "docs/evaluation/skill-ab-001-preregistration.md"
+  ],
+  "observed": "Completed draft using the plan section 16.1 rubric and objective checks; task, functional criteria F1-F8, settings, environment, blind review and decision rule written as PROPOSED; reviewers, verifier author, package name, physical-device use and spend OPEN. Not registered.",
+  "environment": "docs/evidence/adr0013/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "none",
+  "blocker": "operator inputs",
+  "next_action": "operator fills open items; record the file digest before the first run"
+ },
+ {
+  "requirement_id": "REQ-DEVICE",
+  "test_id": "DEV-PHYSICAL",
+  "expected": "Physical Android device with explicit package and operation grant",
+  "status": "BLOCKED",
+  "implementation_refs": [
+   "src/agent_harness/device.py",
+   "src/agent_harness/audit.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0013/device-attached.txt"
+  ],
+  "observed": "One USB device attached (model CPH2471), seen with adb devices -l only; no app or operation authorized, nothing run on it.",
+  "environment": "docs/evidence/adr0013/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "live (listing only)",
+  "blocker": "operator: target package and permitted operations",
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-TOOLS",
+  "test_id": "T01-PATCH",
+  "expected": "Recoverable multi-file patch manifest with owned-change rollback",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/tools.py",
+   "src/agent_harness/kernel.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0014/pytest.txt"
+  ],
+  "observed": "apply_patch: stale precondition anywhere writes nothing; write failure mid-patch restores written files; manifest journaled (path column JSON); interrupted patch reconciled; undo restores all files.",
+  "environment": "docs/evidence/adr0014/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "deterministic",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-VERIFY",
+  "test_id": "Q03-TEMPORARY",
+  "expected": "Verifier inputs cannot be changed even temporarily",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/kernel.py",
+   "src/agent_harness/sandbox.py",
+   "src/agent_harness/execution.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0014/pytest.txt"
+  ],
+  "observed": "Digest check after every tool batch (change-then-restore across turns blocked at the change); protected and pinned paths read-only inside sandboxed commands (real bubblewrap: in-command write failed, file unchanged). trusted-local/docker backends: detection only.",
+  "environment": "docs/evidence/adr0014/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "deterministic",
+  "blocker": "absent paths cannot be bind-mounted (creation detected by digest)",
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-VERIFY",
+  "test_id": "Q08-OWNERSHIP",
+  "expected": "Evidence manifests owned by version control",
+  "status": "IN_PROGRESS",
+  "implementation_refs": [
+   "src/agent_harness/ledger.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0014/ledger-check.json"
+  ],
+  "observed": "The finalizer reports each SHA256SUMS as committed / modified since commit / untracked and says so in the release verdict. Current tree: phase4-web, phase4-device, adr0012, adr0013, adr0014 manifests are not committed.",
+  "environment": "docs/evidence/adr0014/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "deterministic",
+  "blocker": "operator authorization to commit (repository instructions: no commits without it)",
+  "next_action": "commit evidence with its manifests"
+ },
+ {
+  "requirement_id": "REQ-IDE",
+  "test_id": "APPROVAL-SERVICE",
+  "expected": "Durable approval flow through Service and CLI (P5.3 back end)",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/ide.py",
+   "src/agent_harness/cli.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0014/pytest.txt"
+  ],
+  "observed": "Protocol: start approve_tools; resume approval approve|deny; refused when not pending, after finish, or with a changed grant.",
+  "environment": "docs/evidence/adr0014/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "deterministic",
+  "blocker": "IDE webview approval UI not built (P5.3)",
+  "next_action": "P5.3 UI"
+ },
+ {
+  "requirement_id": "REQ-K07",
+  "test_id": "K07-GUARANTEED",
+  "expected": "Guaranteed budget dispatches only with a defensible input bound",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/kernel.py",
+   "src/agent_harness/ide.py",
+   "src/agent_harness/cli.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0014/pytest.txt"
+  ],
+  "observed": "--strict-tokens guaranteed: provider count API required; without one the run stops blocked before sending (no tokenizer assumed). Output bound is the server-enforced max_tokens.",
+  "environment": "docs/evidence/adr0014/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "deterministic",
+  "blocker": "this endpoint has no count API: guaranteed mode cannot be used with it",
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-K07",
+  "test_id": "K07-ESTIMATE-ERROR",
+  "expected": "Estimate versus provider-reported input across code, schemas, history and images",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/kernel.py",
+   "tests/test_live_nvidia.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0014/live/live-results.jsonl",
+   "docs/evidence/adr0014/live-summary.txt"
+  ],
+  "observed": "Actual/estimate input: first (unanchored) requests n=7, median 1.40 (1.39-1.43): the chars/3 estimate UNDER-counts by ~40% on this endpoint (the \"errs high\" assumption is false here). Anchored requests n=14, median 1.00 (0.90-1.01). Images: the 2,000-token per-image estimate vs ~150 measured per 16x16 PNG (screenshot cost not measured). No overshoot occurred in these runs.",
+  "environment": "docs/evidence/adr0014/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "LIVE_API",
+  "blocker": "measured, not fixed: see observed",
+  "next_action": "operator: accept estimate-only budgets with the measured error, or require a count API"
+ },
+ {
+  "requirement_id": "REQ-APP",
+  "test_id": "BUILD-READY-ADR0014",
+  "expected": "Build-readiness reproduced after the sandbox change",
+  "status": "PASSED",
+  "implementation_refs": [
+   "benchmarks/build_readiness.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0014/build-readiness.json"
+  ],
+  "observed": "Scripted MOCK model through the real Service/kernel/sandbox/device on the fixture emulator after the ADR-0014 sandbox change: lint, build, install, launch, 66,554-byte screenshot, audit; verifier checks_passed (exit status only); independent scoring screens 7/7, transitions 100%, rules/exceptional/lifecycle/app effects all true. Pre-existing project: not autonomous generation.",
+  "environment": "docs/evidence/adr0014/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "live: scripted model, emulator",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-PROVIDER",
+  "test_id": "NV-MULTILINE-ARGS",
+  "expected": "File content passed through tool calls arrives intact",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/tools.py",
+   "src/agent_harness/ide.py",
+   "src/agent_harness/cli.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0014/live-multiline-argument-diagnosis.txt",
+   "docs/evidence/adr0014/live/live-results.jsonl",
+   "docs/evidence/adr0014/pytest.txt"
+  ],
+  "observed": "Live finding: multi-line string tool arguments were cut at the first newline (streaming and non-streaming; plain-text replies were exact), so the model truncated calc.py. Fix: file tools accept arrays of lines (content_lines/old_lines/new_lines); --line-arguments offers only that form. Live: arrays exact in both modes; coding task passed with it.",
+  "environment": "docs/evidence/adr0014/environment.txt",
+  "timestamp": "2026-12-10",
+  "source_type": "LIVE_API + deterministic",
+  "blocker": "cause (model output vs server tool-call parser) not determinable from the client",
   "next_action": null
  }
 ]

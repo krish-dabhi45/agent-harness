@@ -2,11 +2,12 @@ import asyncio, base64, contextvars, errno, hashlib, json, os, re, stat, tempfil
 from pathlib import Path
 import httpx
 from jsonschema import Draft202012Validator
-from .types import Result
+from .types import Result, ERROR_CODES
 from .execution import CAPTURE, Executor, subprocess_run, base_env
 from .security import MARKER, redact
 
 MAX_FILE=1_000_000
+MAX_PATCH_FILES=50
 # O_BINARY: without it Windows opens fds in text mode and CRLF translation would corrupt content hashes.
 READ_FLAGS=os.O_RDONLY|getattr(os,'O_NOFOLLOW',0)|getattr(os,'O_NONBLOCK',0)|getattr(os,'O_BINARY',0)
 MAX_IMAGE=5_000_000
@@ -26,6 +27,19 @@ DENY_NAMES={'.git','.env','.ssh','.aws','.gnupg','.docker','.kube','.netrc','.py
 DENY_SUFFIXES=('.pem','.key','.p12','.pfx','.jks','.keystore')
 
 class PolicyError(ValueError): pass
+
+LINE_FIELDS=(('content_lines','content',True),('old_lines','old_text',False),('new_lines','new_text',False))
+def _joined(args):
+    """Line-array text arguments as the string fields the file tools use: content_lines end with a newline (empty list:
+    empty file); old_lines/new_lines are joined without one. Giving both forms of one field is refused."""
+    out=dict(args)
+    for lines,name,final in LINE_FIELDS:
+        if lines not in out: continue
+        if name in out: return Result(False,f'give {name} or {lines}, not both',code='INVALID_ARGUMENT')
+        items=out.pop(lines)
+        if any('\n' in x or '\r' in x for x in items): return Result(False,f'{lines} items must not contain line breaks',code='INVALID_ARGUMENT')
+        out[name]='\n'.join(items)+('\n' if final and items else '')
+    return out
 P={'type':'string','minLength':1,'maxLength':1024}
 
 def image_data(path):
@@ -55,7 +69,7 @@ def workspace_path(root,rel):
     return cur
 
 class Tools:
-    def __init__(self,root,executor=None,search_key=None,client=None,parallel=8,*,allow_write=True,index_path=None,capability_resolver=None,blobs=None,index=None,ide=None,language_server=None,documents=None):
+    def __init__(self,root,executor=None,search_key=None,client=None,parallel=8,*,allow_write=True,index_path=None,capability_resolver=None,blobs=None,index=None,ide=None,language_server=None,documents=None,web=None,device=None,device_leases=None,audit_dir=None,skills=None,approve=(),line_args=False):
         self.root=Path(root).resolve(strict=True)
         if not self.root.is_dir(): raise ValueError('workspace must be a directory')
         self._root_prefix=os.path.join(str(self.root),'')
@@ -68,16 +82,92 @@ class Tools:
         if self.blobs: self.blobs.mkdir(mode=0o700,parents=True,exist_ok=True)
         self.entries={}
         # Set by the kernel for the active run: artifact store and (state, run_id) for history tools.
-        self.artifacts=None; self.history_source=None
+        self.artifacts=None; self.history_source=None; self.protected=()
         self.register('list_files','List workspace entries, excluding common generated and secret paths.',schema({'path':P},[]),self.list_files,True)
         self.register('read_file','Read numbered lines from a UTF-8 file and its SHA-256 for guarded edits.',schema({'path':P,'start':{'type':'integer','minimum':1},'end':{'type':'integer','minimum':1}},['path']),self.read_file,True)
         self.register('search_code','Search workspace text with ripgrep fixed-string matching.',schema({'query':S},['query']),self.search_code,True)
         if allow_write:
-            self.register('write_file','Create or replace UTF-8 file. For replacement supply SHA-256 returned by read_file; use absent for new files. Prefer edit_file for changes to existing files.',schema({'path':P,'content':{'type':'string','maxLength':MAX_FILE},'expected_sha256':H},['path','content','expected_sha256']),self.write_file,False)
-            self.register('edit_file','Replace one exact occurrence of old_text with new_text in an existing UTF-8 file. old_text must match exactly once (include surrounding lines). Requires SHA-256 from read_file.',schema({'path':P,'old_text':{'type':'string','minLength':1,'maxLength':MAX_FILE},'new_text':{'type':'string','maxLength':MAX_FILE},'expected_sha256':{'type':'string','pattern':'^[a-f0-9]{64}$'}},['path','old_text','new_text','expected_sha256']),self.edit_file,False)
+            # Text arguments: a string, or an array of lines (ADR-0014: a compatible endpoint cut multi-line string tool
+            # arguments at the first newline while line arrays arrived intact). line_args offers only the array form.
+            T=lambda **kw: {'type':'string','maxLength':MAX_FILE,**kw}
+            L={'type':'array','maxItems':50_000,'items':{'type':'string','maxLength':MAX_FILE}}
+            def text(name,lines,required=True,min_len=0):
+                if line_args: return {lines:L},([[lines]] if required else [])
+                return {name:T(**({'minLength':min_len} if min_len else {})),lines:L},([[name],[lines]] if required else [])
+            def build(fields,base):
+                props,alts={},[]
+                for f in fields: pr,al=text(*f); props.update(pr); alts.append(al)
+                sc={'type':'object','properties':{**base,**props},'required':list(base),'additionalProperties':False}
+                choice=[a for a in alts if a]
+                if choice: sc['allOf']=[{'anyOf':[{'required':r} for r in a]} for a in choice]
+                return sc
+            how=('Give text as an array of lines (content_lines/old_lines/new_lines; items must not contain newlines).' if line_args else
+                 'Give text as a string (content/old_text/new_text) or as an array of lines (content_lines/old_lines/new_lines).')
+            self.register('write_file','Create or replace UTF-8 file. For replacement supply SHA-256 returned by read_file; use absent for new files. Prefer edit_file for changes to existing files. '+how+' content_lines are joined with newlines and end with one.',
+                build([('content','content_lines')],{'path':P,'expected_sha256':H}),self.write_file,False)
+            self.register('edit_file','Replace one exact occurrence of old_text with new_text in an existing UTF-8 file. old_text must match exactly once (include surrounding lines). Requires SHA-256 from read_file. '+how,
+                build([('old_text','old_lines',True,1),('new_text','new_lines')],{'path':P,'expected_sha256':{'type':'string','pattern':'^[a-f0-9]{64}$'}}),self.edit_file,False)
+            change={'type':'object','additionalProperties':False,'required':['path','expected_sha256'],'properties':{'path':P,'expected_sha256':H,
+                **text('content','content_lines',False)[0],**text('old_text','old_lines',False,1)[0],**text('new_text','new_lines',False)[0]}}
+            self.register('apply_patch',f'Change several files as one transaction (at most {MAX_PATCH_FILES}). Every change is checked before anything is written (path policy, SHA-256 from read_file or absent, exact single match for edits); if any write then fails, the files already written are restored. Each change: {{path, expected_sha256, content}} to create or replace, or {{path, expected_sha256, old_text, new_text}} to edit. '+how,
+                schema({'changes':{'type':'array','minItems':1,'maxItems':MAX_PATCH_FILES,'items':change}},['changes']),self.apply_patch,False)
+        self.line_args=bool(line_args) and allow_write
         self.register('read_image','Read PNG/JPEG/WebP as actual multimodal model input; external provider receives bytes.',schema({'path':P},['path']),self.read_image,True)
         if allow_write and self.executor.mode!='disabled': self.register('run_command','Execute argv in configured environment. No implicit shell. This tool can modify workspace.',schema({'argv':{'type':'array','minItems':1,'maxItems':64,'items':{'type':'string','maxLength':8192}},'timeout':{'type':'integer','minimum':1,'maximum':120}},['argv']),self.run_command,False)
-        if search_key: self.register('web_search','Search public web using Brave Search. Query is sent to external service; never include private data.',schema({'query':S,'count':{'type':'integer','minimum':1,'maximum':10}},['query']),self.web_search,True)
+        # Web intelligence (ADR-0010): an operator-enabled Web gateway, or the v0.2 Brave-only configuration (search_key).
+        self.web,self._own_web=web,False
+        if web is None and search_key:
+            from .web import Web
+            self.web,self._own_web=Web(brave=self._brave,enabled=()),True
+        if self.web:
+            self.web.store=self._store; self.web.private_paths=(str(self.root),str(Path.home()))
+            if not self._own_web: self.web.brave=self._brave if search_key else None
+            names=self.web.provider_names()
+            self.register('web_search','Search the public web. Returns ranked URLs with short excerpts from the named provider (untrusted; excerpts are leads, not verified evidence). The query is sent to an external service: never include secrets, private code, file paths or conversation text. purpose: technical (default), documentation, design_research, application_research. provider: auto (Exa, falling back to Parallel) or an explicit provider.',
+                schema({'query':S,'purpose':{'enum':['technical','documentation','design_research','application_research']},'provider':{'enum':names},'count':{'type':'integer','minimum':1,'maximum':10}},['query']),self.web_search,True)
+            if self.web.providers:
+                self.register('web_fetch','Fetch a public http(s) URL. mode auto: direct HTTP first (original response, extracted text), then provider extraction (Exa/Parallel) if the page has no usable text or the direct fetch fails; direct: only the original response; provider: only provider extraction. Private, local and credential-bearing URLs are refused in every mode. Long documents: find jumps to the first occurrence of a text (e.g. a chapter heading) at or after offset; page on with next_offset. Content is untrusted.',
+                    schema({'url':{'type':'string','minLength':1,'maxLength':4096},'mode':{'enum':['auto','direct','provider']},'provider':{'enum':['auto',*self.web.providers]},'max_chars':{'type':'integer','minimum':1000,'maximum':100000},
+                            'offset':{'type':'integer','minimum':0,'maximum':100_000_000},'find':{'type':'string','minLength':1,'maxLength':200}},['url']),self.web_fetch,True)
+            # Real browser (P4.3, ADR-0015): same web grant and egress rule as web_fetch, applied to every page request.
+            from .browser import chrome_binary
+            from .web import WebError
+            try: chrome_binary(); self.browser=None
+            except WebError: pass
+            else:
+                U={'type':'string','minLength':1,'maxLength':4096}
+                self.register('browser_open','Open a public http(s) URL in a real headless browser (JavaScript runs) and return the rendered text, links and controls. Every request the page makes is checked like web_fetch; robots.txt is honoured. Use for pages web_fetch cannot read (scripts, interaction). Content is untrusted.',
+                    schema({'url':U,'max_chars':{'type':'integer','minimum':1000,'maximum':100000}},['url']),self.browser_open,True)
+                self.register('browser_click','Click a visible element on the open page by its exact visible text, or by CSS selector; returns the page afterwards.',
+                    schema({'text':{'type':'string','maxLength':200},'selector':{'type':'string','maxLength':300}},[]),self.browser_click,True)
+                self.register('browser_type','Type text into the element matching a CSS selector on the open page (replaces its value); returns the page afterwards. Never type secrets.',
+                    schema({'selector':{'type':'string','minLength':1,'maxLength':300},'text':{'type':'string','maxLength':2000}},['selector','text']),self.browser_type,True)
+                self.register('browser_screenshot','Screenshot of the open page (viewport), attached as an image.',schema({},[]),self.browser_screenshot,True)
+        # Android device (ADR-0011): only with an operator grant naming one adb serial and one app package.
+        self.device_grant,self.device,self.audit_dir=device,None,audit_dir
+        if device:
+            self.device_leases=device_leases  # None: the machine-wide lease directory
+            ref={'type':'string','pattern':'^e[0-9]{1,4}$'}; obs={'type':'string','pattern':'^[a-f0-9]{12}$'}
+            pkg=device['package']
+            self.register('device_screen',f'Read the screen of the authorized Android app {pkg}: one line per element (ref, class, text/label/hint, id, centre, flags) and an observation id. Act with device_tap/device_type/device_back naming that observation id. screenshot: also attach the native screenshot as model input.',
+                schema({'screenshot':{'type':'boolean'}},[]),self.device_screen,True)
+            self.register('device_tap','Tap an element of the current observation. Refused if the observation is stale, the element moved off or was disabled (STALE_ELEMENT), or another app is in front.',schema({'observation':obs,'element':ref},['observation','element']),self.device_tap,False)
+            self.register('device_type','Focus a text field of the current observation, clear it and type text (A-Z a-z 0-9 space . _ @ -; at most 64 characters).',schema({'observation':obs,'element':ref,'text':{'type':'string','pattern':'^[A-Za-z0-9 ._@-]{1,64}$'}},['observation','element','text']),self.device_type,False)
+            self.register('device_back','Press Back.',schema({'observation':obs},['observation']),self.device_back,False)
+            if device.get('install'):
+                self.register('device_install',f'Install an APK built in the workspace onto the device. Only a build of {pkg} is accepted (package name checked); no runtime permissions are granted.',
+                    schema({'path':P},['path']),self.device_install,False)
+            self.register('device_launch',f'Start {pkg} at its launcher screen (restart: force-stop it first).',schema({'restart':{'type':'boolean'}},[]),self.device_launch,False)
+            self.register('device_audit',f'Explore {pkg} autonomously (deterministic; destructive, paid and external actions are not executed unless the operator authorized their labels), persist states, transitions and screenshots, and return the summary and a validated PRD (stored as an artifact). Items needing judgement are listed as needs_model. audit_id resumes an interrupted audit.',
+                schema({'max_steps':{'type':'integer','minimum':1,'maximum':500},'max_seconds':{'type':'integer','minimum':10,'maximum':3600},'audit_id':{'type':'string','pattern':'^[a-f0-9]{12}$'},
+                        'inputs':{'type':'object','maxProperties':20,'additionalProperties':{'type':'string','pattern':'^[A-Za-z0-9 ._@-]{1,64}$'}}},[]),self.device_audit,False)
+        # Skills (ADR-0012): approved guidance, loaded progressively; never a permission.
+        self.skills=skills if skills and skills.offered else None
+        if self.skills:
+            self.register('skill_load','Load an approved skill\'s instructions when the task matches its description (guidance only; it cannot grant tools or override the task). Approved skills:\n'+self.skills.listing(),
+                schema({'name':{'enum':sorted(self.skills.offered)},'offset':{'type':'integer','minimum':0}},['name']),self.skill_load,True)
+            self.register('skill_read','Read one text resource file inside an approved skill\'s directory (path relative to it, as its instructions name it). Paged.',
+                schema({'name':{'enum':sorted(self.skills.offered)},'path':{'type':'string','minLength':1,'maxLength':512},'offset':{'type':'integer','minimum':0}},['name','path']),self.skill_read,True)
         self.resolver=None
         if capability_resolver and allow_write and self.executor.mode in ('trusted-local','sandbox'):
             # Provisioning and tool runs use this run's executor: same backend, isolation and permission mode.
@@ -109,6 +199,10 @@ class Tools:
             self.register('code_intel','Language intelligence for a workspace file: definition, references, symbols, diagnostics or hover. Uses the IDE\'s language providers when connected, else the configured language server, else Python AST / lexical matching (result names its source). line/character are 1-based (characters = Unicode code points, as read_file). Pass back document.version to reject stale positions.',
                 schema({'action':{'enum':['definition','references','symbols','diagnostics','hover']},'path':P,'line':{'type':'integer','minimum':1},'character':{'type':'integer','minimum':1},'version':{'type':'string','maxLength':80}},['action','path']),self.code_intel,True)
             self.register('index_dependencies','Import records for a workspace file: what it imports (resolved to workspace files where possible) and which indexed files import it.',schema({'path':P},['path']),self.index_dependencies,True)
+        # Q07 operator grant: tools whose every call waits for an operator decision before any effect (kernel pause/resume).
+        bad=[n for n in approve if n not in self.entries or self.entries[n][2]]
+        if bad: raise ValueError(f'approval applies to available tools with effects only: {", ".join(bad)}')
+        self.approve=frozenset(approve)
     async def _indexed(self,fn,arg):
         import json
         async with self.index_lock:
@@ -139,7 +233,10 @@ class Tools:
     def policy(self):
         """Effective permission surface; a resumed run must present the identical policy."""
         # history_* only read this run's own transcript: not a permission, so runs created before they existed still resume.
-        return {'tools':sorted(n for n in self.entries if not n.startswith('history_')),'executor':self.executor.mode,'image':self.executor.image,'read_paths':list(self.executor.read_paths)}
+        # apply_patch grants nothing beyond write_file/edit_file (same paths, same checks): excluded for the same reason.
+        return {'tools':sorted(n for n in self.entries if not n.startswith('history_') and n!='apply_patch'),'executor':self.executor.mode,'image':self.executor.image,'read_paths':list(self.executor.read_paths)} \
+            | ({'device':self.device_grant} if self.device_grant else {}) | ({'skills':self.skills.fingerprint()} if getattr(self,'skills',None) else {}) \
+            | ({'approve':sorted(self.approve)} if self.approve else {}) | ({'line_arguments':True} if self.line_args else {})
     def _list(self,path='.'):
         p=self.path(path); entries=[]
         for x in p.iterdir():
@@ -217,6 +314,8 @@ class Tools:
             if os.path.exists(tmp): os.unlink(tmp)
     def _write(self,path,content,expected_sha256):
         p=self.path(path); raw=content.encode('utf-8')
+        # Evaluator files, expected outcomes and reference evidence the operator protected for this run (ADR-0012).
+        if any(p==x or p.is_relative_to(x) for x in self.protected): raise PolicyError('protected path: the operator reserved it for verification or evidence')
         if len(raw)>MAX_FILE: raise ValueError('file exceeds 1 MB limit')
         old=self._read(p) if os.path.lexists(p) else None
         actual=hashlib.sha256(old).hexdigest() if old is not None else 'absent'
@@ -230,15 +329,57 @@ class Tools:
         self._replace(p,raw)
         after=hashlib.sha256(raw).hexdigest()
         return Result(True,f'wrote {len(raw)} bytes; sha256={after}',mutations=[{'path':path,'before':actual,'after':after}])
-    def _edit(self,path,old_text,new_text,expected_sha256):
-        raw=self._read(self.path(path)); actual=hashlib.sha256(raw).hexdigest()
-        if actual!=expected_sha256: return Result(False,f'edit conflict; expected {expected_sha256}, current {actual}. Read again before editing.',code='CONFLICT')
+    @staticmethod
+    def _edited(raw,old_text,new_text):
+        """New text with one exact occurrence replaced, or a CONFLICT Result."""
         text=raw.decode('utf-8')
         # read_file shows lines without CR; keep the file's CRLF convention.
         if '\r\n' in text and '\r' not in old_text: old_text,new_text=old_text.replace('\n','\r\n'),new_text.replace('\n','\r\n')
         n=text.count(old_text)
         if n!=1: return Result(False,f'old_text matched {n} times; it must match exactly once. Include more surrounding lines.',code='CONFLICT')
-        return self._write(path,text.replace(old_text,new_text,1),expected_sha256)
+        return text.replace(old_text,new_text,1)
+    def _edit(self,path,old_text,new_text,expected_sha256):
+        raw=self._read(self.path(path)); actual=hashlib.sha256(raw).hexdigest()
+        if actual!=expected_sha256: return Result(False,f'edit conflict; expected {expected_sha256}, current {actual}. Read again before editing.',code='CONFLICT')
+        new=self._edited(raw,old_text,new_text)
+        return new if isinstance(new,Result) else self._write(path,new,expected_sha256)
+    def _patch(self,changes):
+        """T01: all-or-nothing multi-file change. Preconditions for every file are checked before the first write; a later
+        write failure restores the files already written (from preimages held in memory), then reports what remains."""
+        paths=[c['path'] for c in changes]
+        if len({str(self.path(x)) for x in paths})!=len(paths): return Result(False,'each file may appear only once in a patch',code='INVALID_ARGUMENT')
+        plan=[]
+        for c in changes:
+            if ('content' in c)==('old_text' in c) or ('old_text' in c)!=('new_text' in c): return Result(False,f'{c["path"]}: give content, or old_text with new_text',code='INVALID_ARGUMENT')
+            p=self.path(c['path'])
+            if any(p==x or p.is_relative_to(x) for x in self.protected): raise PolicyError(f'{c["path"]}: protected path: the operator reserved it for verification or evidence')
+            old=self._read(p) if os.path.lexists(p) else None
+            actual=hashlib.sha256(old).hexdigest() if old is not None else 'absent'
+            if actual!=c['expected_sha256']: return Result(False,f'{c["path"]}: edit conflict; expected {c["expected_sha256"]}, current {actual}. Nothing was written.',code='CONFLICT')
+            if 'old_text' in c:
+                if old is None: return Result(False,f'{c["path"]}: cannot edit a file that does not exist',code='NOT_FOUND')
+                new=self._edited(old,c['old_text'],c['new_text'])
+                if isinstance(new,Result): return Result(False,f'{c["path"]}: {new.text} Nothing was written.',code=new.code)
+            else: new=c['content']
+            if len(new.encode('utf-8'))>MAX_FILE: return Result(False,f'{c["path"]}: file exceeds 1 MB limit. Nothing was written.',code='INVALID_ARGUMENT')
+            plan.append((c['path'],new,actual,old))
+        done=[]
+        try:
+            for path,new,before,old in plan:
+                r=self._write(path,new,before)
+                if not r.ok: raise RuntimeError(r.text)
+                done.append((r.mutations[0],old))
+        except Exception as exc:
+            left=[]
+            for m,old in reversed(done):
+                try:
+                    if self._hash(m['path'])!=m['after']: raise OSError('changed during rollback')
+                    if old is None: os.unlink(self.path(m['path']))
+                    else: self._replace(self.path(m['path']),old)
+                except (OSError,ValueError): left.append(m)
+            msg=f'patch failed at {path}: {type(exc).__name__}: {str(exc)[:300]}; '+('all written files restored' if not left else f'{len(left)} file(s) could not be restored')
+            return Result(False,msg,code='CONFLICT' if isinstance(exc,RuntimeError) else 'INTERNAL',mutations=left[::-1])
+        return Result(True,'applied '+', '.join(f'{m["path"]} sha256={m["after"]}' for m,_ in done),mutations=[m for m,_ in done])
     async def _mutate(self,fn,**kw):
         # Keep cancellation from releasing the mutation barrier before the edit finishes.
         task=asyncio.create_task(asyncio.to_thread(fn,**kw))
@@ -251,16 +392,28 @@ class Tools:
         docs=getattr(self,'documents',None)
         if docs and docs.dirty(str(self.path(path))[len(self._root_prefix):].replace(os.sep,'/')):
             return Result(False,'The editor has unsaved changes to this file; edits based on the saved file would conflict. Ask the user to save or revert, then re-read.',code='CONFLICT')
-    async def write_file(self,**kw): return self._unsaved(kw['path']) or await self._mutate(self._write,**kw)
-    async def edit_file(self,**kw): return self._unsaved(kw['path']) or await self._mutate(self._edit,**kw)
+    async def write_file(self,**kw):
+        kw=_joined(kw); return kw if isinstance(kw,Result) else self._unsaved(kw['path']) or await self._mutate(self._write,**kw)
+    async def edit_file(self,**kw):
+        kw=_joined(kw); return kw if isinstance(kw,Result) else self._unsaved(kw['path']) or await self._mutate(self._edit,**kw)
+    async def apply_patch(self,changes):
+        changes=[_joined(c) for c in changes]
+        if (bad:=next((c for c in changes if isinstance(c,Result)),None)): return bad
+        for c in changes:
+            if (r:=self._unsaved(c['path'])): return r
+        return await self._mutate(self._patch,changes=changes)
     def intent(self,call):
         """Journal record for a validated call, computed before any effect."""
         entry=self.entries.get(call.name)
-        effect='none' if call.error or not entry else 'read' if entry[2] else 'file_write' if call.name in ('write_file','edit_file') else 'exec'
+        effect='none' if call.error or not entry else 'read' if entry[2] else 'file_write' if call.name in ('write_file','edit_file') else 'file_patch' if call.name=='apply_patch' else 'exec'
         i={'call_id':call.id,'name':call.name,'effect':effect,'args_digest':hashlib.sha256(json.dumps(call.arguments,sort_keys=True).encode()).hexdigest()}
         if effect=='file_write':
             i['path']=call.arguments.get('path'); i['before']=call.arguments.get('expected_sha256')
             if call.name=='write_file' and isinstance(call.arguments.get('content'),str): i['after']=hashlib.sha256(call.arguments['content'].encode()).hexdigest()
+        elif effect=='file_patch':
+            # The manifest (one entry per file) is journaled in the path column as JSON; after is known for content changes only.
+            i['path']=json.dumps([{'path':c.get('path'),'before':c.get('expected_sha256'),
+                'after':hashlib.sha256(c['content'].encode()).hexdigest() if isinstance(c.get('content'),str) else None} for c in call.arguments.get('changes') or ()])
         return i
     def reconcile(self,action):
         """Classify an interrupted action from observable state: NO_EFFECT, APPLIED, NOT_APPLIED or UNKNOWN."""
@@ -277,6 +430,13 @@ class Tools:
             except (OSError,ValueError): return 'UNKNOWN'
             if current==action['before']: return 'NOT_APPLIED'
             if action['after'] and current==action['after']: return 'APPLIED'
+        if action['effect']=='file_patch':
+            # All files at their preconditions: not applied. All at known results: applied. Anything else (a partial write,
+            # an edit whose result is unknown): UNKNOWN, so the operator inspects before anything continues.
+            try: states=[(self._hash(f['path']),f) for f in json.loads(action['path'])]
+            except (OSError,ValueError,TypeError): return 'UNKNOWN'
+            if all(h==f['before'] for h,f in states): return 'NOT_APPLIED'
+            if all(f['after'] and h==f['after'] for h,f in states): return 'APPLIED'
         return 'UNKNOWN'
     def _undo(self,mutations):
         done=[]
@@ -346,11 +506,95 @@ class Tools:
         # The exec itself failed, so the command never started: provisioning its executable and running it once more is
         # safe. Exactly one retry, restricted to catalog tools with this executable name (no alternative with other argv).
         return await self.resolver.run(capability,argv[1:],timeout,self._journal(),executable=argv[0])
-    async def web_search(self,query,count=5):
+    async def _brave(self,query,count):
+        # Retained optional Brave adapter (operator key only; never the default when MCP providers are enabled).
         response=await self.client.get('https://api.search.brave.com/res/v1/web/search',params={'q':query,'count':count},headers={'X-Subscription-Token':self.search_key,'Accept':'application/json'})
-        response.raise_for_status(); hits=response.json().get('web',{}).get('results',[])
-        import json
-        return Result(True,json.dumps({'untrusted_external_results':[{k:x.get(k) for k in ('title','url','description')} for x in hits[:count]]},ensure_ascii=False))
+        response.raise_for_status()
+        return [{'url':x['url'],'title':x.get('title'),'excerpt':x.get('description') or ''} for x in response.json().get('web',{}).get('results',[]) if isinstance(x.get('url'),str)]
+    async def _web(self,coro):
+        from .web import WebError
+        codes={'UNAVAILABLE':'NETWORK_ERROR','MALFORMED':'NETWORK_ERROR','EMPTY':'NOT_FOUND','ROBOTS_DISALLOWED':'DENIED','BROWSER_ERROR':'INTERNAL'}
+        try: return Result(True,json.dumps(await coro,ensure_ascii=False))
+        except WebError as e: return Result(False,str(e),code=codes.get(e.code,e.code))
+    async def web_search(self,query,purpose='technical',provider='auto',count=5): return await self._web(self.web.search(query,purpose,provider,count))
+    async def web_fetch(self,url,mode='auto',provider='auto',max_chars=20000,offset=0,find=None): return await self._web(self.web.fetch(url,mode,provider,max_chars,offset,find))
+    def _browser(self):
+        if self.browser is None:
+            from .browser import Browser
+            self.browser=Browser()
+        return self.browser
+    async def browser_open(self,url,max_chars=20000): return await self._web(self._browser().open(url,max_chars))
+    async def browser_click(self,text=None,selector=None):
+        if not text and not selector: return Result(False,'give text or selector',code='INVALID_ARGUMENT')
+        return await self._web(self._browser().click(text,selector))
+    async def browser_type(self,selector,text): return await self._web(self._browser().type(selector,text))
+    async def browser_screenshot(self):
+        from .web import WebError
+        try: png=await self._browser().screenshot()
+        except WebError as e: return Result(False,str(e),code='NETWORK_ERROR')
+        sha=self._store(png,'image/png')
+        return Result(True,json.dumps({'kind':'browser_screenshot','bytes':len(png),'artifact':sha}),image={'mime':'image/png','data':base64.b64encode(png).decode()},artifact=sha)
+    async def skill_load(self,name,offset=0):
+        from .skills import SkillError
+        try: return Result(True,self.skills.load(name,set(self.entries),offset))
+        except SkillError as e: return Result(False,str(e),code='DENIED')
+    async def skill_read(self,name,path,offset=0):
+        from .skills import SkillError
+        try: return Result(True,self.skills.read(name,path,offset))
+        except SkillError as e: return Result(False,str(e),code='DENIED')
+    async def _dev(self):
+        from .device import AndroidDevice
+        if self.device is None:
+            rid=self.history_source[1] if self.history_source else None
+            self.device=await AndroidDevice(self.device_grant['serial'],self.device_grant['package'],self.device_leases,{'run_id':rid}).open()
+        return self.device
+    async def _device(self,coro_fn):
+        from .device import DeviceError
+        codes={'STALE_SCREEN':'CONFLICT','STALE_ELEMENT':'CONFLICT','STALE_TARGET':'CONFLICT','DEVICE_BUSY':'CONFLICT','UNAVAILABLE':'NETWORK_ERROR'}
+        try: return await coro_fn(await self._dev())
+        except DeviceError as e: return Result(False,f'{e.code}: {e}',code=codes.get(e.code,e.code if e.code in ERROR_CODES else 'INTERNAL'))
+    async def device_screen(self,screenshot=False):
+        from .device import compact
+        async def go(d):
+            o=await d.observe(screenshot)
+            head=f'observation {o["id"]} · foreground {o["package"]}/{o["activity"]}'+('' if d.in_app(o) else f' (NOT the authorized app {d.package}: actions are refused; use device_back or device_launch)')
+            img={'mime':'image/png','data':base64.b64encode(o['png']).decode()} if screenshot else None
+            sha=self._store(o['png'],'image/png') if screenshot and d.in_app(o) else None
+            # another app's content never reaches the model, not even its id-less views
+            # Q05 provenance, journaled with the action: which device, observation, app window and screenshot bytes
+            prov={'kind':'device_screen','serial':d.serial,'device_build':getattr(d,'device_build',None),'observation':o['id'],'package':o['package'],'activity':o['activity'],'screenshot':sha,'ts':o['ts']}
+            return Result(True,head+('\n'+compact(o['elements']) if d.in_app(o) else ''),img if d.in_app(o) else None,observation=prov,artifact=sha if d.in_app(o) else None)
+        return await self._device(go)
+    async def device_tap(self,observation,element):
+        async def go(d): e=await d.tap(observation,element); return Result(True,f'tapped {element} at {e["at"][0]},{e["at"][1]}; observe again')
+        return await self._device(go)
+    async def device_type(self,observation,element,text):
+        async def go(d): await d.type_text(observation,element,text); return Result(True,f'typed into {element}; observe again')
+        return await self._device(go)
+    async def device_back(self,observation):
+        async def go(d): await d.key(observation,'back'); return Result(True,'pressed Back; observe again')
+        return await self._device(go)
+    async def device_install(self,path):
+        p=self.path(path)
+        if not p.is_file() or p.suffix!='.apk' or p.stat().st_size>300_000_000: return Result(False,'path must be an .apk file in the workspace (at most 300 MB)',code='INVALID_ARGUMENT')
+        async def go(d): v=await d.install(p); return Result(True,f'installed {path} ({", ".join(v)}); launch it with device_launch')
+        return await self._device(go)
+    async def device_launch(self,restart=False):
+        async def go(d): await d.launch(restart); return Result(True,'launched; observe the screen')
+        return await self._device(go)
+    async def device_audit(self,max_steps=150,max_seconds=900,audit_id=None,inputs=None):
+        from .audit import Explorer
+        from .prd import generate
+        if not self.history_source: return Result(False,'device_audit runs inside a run (its state database holds the audit)',code='UNSUPPORTED')
+        async def go(d):
+            state=self.history_source[0]
+            ex=Explorer(d,state,audit_id,{'max_steps':max_steps,'max_seconds':max_seconds,'inputs':inputs or {},'allow':self.device_grant['allow']})
+            summary=await ex.run()
+            r=generate(state.db,ex.id)
+            sha=self._store(r['markdown'].encode(),'text/markdown')
+            needs=[json.loads(x)['needs_model'] for (x,) in state.db.execute("SELECT detail FROM audit_events WHERE audit_id=? AND detail LIKE '%needs_model%'",(ex.id,))]
+            return Result(True,json.dumps({**summary,'prd_artifact':sha,'prd_problems':r['problems'],'needs_model':needs},ensure_ascii=False),artifact=sha)
+        return await self._device(go)
     async def invoke(self,call):
         r=await self._invoke(call)
         # Redact before truncation so a secret is never split across the cut; applies to errors too.
@@ -396,7 +640,11 @@ class Tools:
         out=[]; pending=[]
         async def one(call):
             start=time.perf_counter(); result=await self.invoke(call)
-            emit('tool',{'id':call.id,'name':call.name,'ok':result.ok,'ms':round((time.perf_counter()-start)*1000,3)})
+            a=call.arguments if isinstance(call.arguments,dict) else {}
+            # What the call acted on (path, command, query), for progress display; redacted and capped.
+            target=next((a[k] for k in ('path','argv','command','query','url','name','paths') if a.get(k)),None)
+            emit('tool',{'id':call.id,'name':call.name,'ok':result.ok,'code':result.code,'ms':round((time.perf_counter()-start)*1000,3),
+                         **({'target':redact(target if isinstance(target,str) else json.dumps(target,ensure_ascii=False))[0][:160]} if target else {})})
             return result
         async def flush():
             if pending:
@@ -407,6 +655,9 @@ class Tools:
             else: await flush(); out.append(await one(c))
         await flush(); return out
     async def close(self):
+        if getattr(self,'device',None): await self.device.close()
+        if getattr(self,'browser',None): await self.browser.close()
         if getattr(self,'language',None) and self.language.server: await self.language.server.close()
         if self._own_index: self.index.close()
+        if self._own_web: await self.web.close()
         await self.client.aclose()

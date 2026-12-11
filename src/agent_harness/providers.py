@@ -1,5 +1,5 @@
 """Provider-specific history is retained, rather than flattening reasoning/tool items."""
-import json, re, uuid
+import json, re, time, uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 from .types import Call, Turn
@@ -17,6 +17,25 @@ def public_url(url):
 def _total(usage, keys):
     if not usage or not all(isinstance(usage.get(k), int) for k in keys[:2]): return None
     return sum(usage.get(k) or 0 for k in keys)
+
+def breakdown(usage):
+    """{'input','output','reasoning','cached'} tokens of one response, in each API's own terms: Chat/Responses report reasoning
+    inside output and cached inside input (details), so they are never added again; Anthropic reports cache reads and writes
+    separately from input_tokens, so they are added to input. A field the response did not report is None (unknown), never 0."""
+    u = usage or {}
+    n = lambda v: v if isinstance(v, int) and not isinstance(v, bool) else None
+    sub = lambda k, s: n(u[k].get(s)) if isinstance(u.get(k), dict) else None
+    if 'prompt_tokens' in u or 'completion_tokens' in u:
+        return {'input': n(u.get('prompt_tokens')), 'output': n(u.get('completion_tokens')),
+                'reasoning': sub('completion_tokens_details', 'reasoning_tokens'), 'cached': sub('prompt_tokens_details', 'cached_tokens')}
+    if 'input_tokens_details' in u or 'output_tokens_details' in u:
+        return {'input': n(u.get('input_tokens')), 'output': n(u.get('output_tokens')),
+                'reasoning': sub('output_tokens_details', 'reasoning_tokens'), 'cached': sub('input_tokens_details', 'cached_tokens')}
+    if 'input_tokens' in u:
+        base = n(u.get('input_tokens'))
+        return {'input': None if base is None else base + sum(n(u.get(k)) or 0 for k in ('cache_creation_input_tokens', 'cache_read_input_tokens')),
+                'output': n(u.get('output_tokens')), 'reasoning': None, 'cached': n(u.get('cache_read_input_tokens'))}
+    return {'input': None, 'output': None, 'reasoning': None, 'cached': None}
 
 def error_category(exc):
     """(category, http_status) for an SDK exception; never includes the message (may contain request data)."""
@@ -273,6 +292,8 @@ class AnthropicProvider:
         return r.input_tokens
     async def close(self): await self.client.close()
 
+BIG_ARGS = 2000  # characters of tool-call arguments in one assistant message that make it prunable
+
 class OpenAIChatProvider:
     """OpenAI-compatible Chat Completions (vLLM, Ollama, LiteLLM, OpenRouter, ...). Official OpenAI uses OpenAIProvider."""
     name = 'openai'
@@ -282,18 +303,36 @@ class OpenAIChatProvider:
             client = AsyncOpenAI(timeout=TIMEOUT, max_retries=MAX_RETRIES)
         self.client, self.model, self.max_output = client, model, max_output
         self.endpoint = public_url(getattr(client, 'base_url', ''))
+        # Operator setting from the run's saved context (set by the kernel); sent only when set, so servers without it are unaffected.
+        self.reasoning_effort = None
     @staticmethod
     def _image(i): return {'type':'image_url','image_url':{'url':f'data:{i["mime"]};base64,{i["data"]}'}}
+    @staticmethod
+    def images(history):
+        """[(position, tool call id or None)], one entry per image part in the request; None = user-attached (never replaced)."""
+        return [(i, _image_message_call(h, 'image_url')) for i, h in enumerate(history) if h.get('role') == 'user' and isinstance(h.get('content'), list)
+                for p in h['content'] if isinstance(p, dict) and p.get('type') == 'image_url']
     def start(self, task, images):
         # Plain string content when there are no images: widest compatibility across servers.
         return [{'role':'user','content':[{'type':'text','text':task}, *map(self._image, images)] if images else task}]
     async def turn(self, history, tools, emit):
         kw = {'tools':[{'type':'function','function':{'name':t['name'],'description':t['description'],'parameters':t['schema']}} for t in tools]} if tools else {}
-        stream = await self.client.chat.completions.create(model=self.model, messages=[{'role':'system','content':SYSTEM}, *history],
+        if self.reasoning_effort: kw['reasoning_effort'] = self.reasoning_effort
+        # Streamed reasoning (delta.reasoning_content on servers that send it) is not kept: request messages have no such field.
+        t0 = time.perf_counter()
+        raw = await self.client.chat.completions.with_raw_response.create(model=self.model, messages=[{'role':'system','content':SYSTEM}, *history],
             stream=True, stream_options={'include_usage':True}, max_tokens=self.max_output, **kw)
-        text, slots, finish, usage = [], {}, None, {}
+        rid = next((raw.headers.get(h) for h in ('x-request-id', 'nvcf-reqid', 'request-id') if raw.headers.get(h)), None)
+        meta = {'status': raw.status_code, 'request_id': re.sub(r'[^A-Za-z0-9._-]', '', rid)[:80] if rid else None, 'retries': raw.retries_taken,
+                'max_tokens': self.max_output, 'reasoning_effort': self.reasoning_effort, 'image_parts': len(self.images(history)), 'first_token_ms': None}
+        stream = raw.parse()
+        text, slots, finish, usage, returned = [], {}, None, {}, None
         async for chunk in stream:
-            if chunk.usage: usage = chunk.usage.model_dump(mode='json', exclude_none=True)
+            returned = getattr(chunk, 'model', None) or returned
+            if chunk.usage:
+                usage = chunk.usage.model_dump(mode='json', exclude_none=True); meta['usage_chunk_choices'] = len(chunk.choices)
+            if meta['first_token_ms'] is None and any(c.delta.content or c.delta.tool_calls or getattr(c.delta, 'reasoning_content', None) for c in chunk.choices):
+                meta['first_token_ms'] = round((time.perf_counter()-t0)*1000, 1)
             for choice in chunk.choices:
                 d = choice.delta
                 if d.content: text.append(d.content); emit('text', d.content)
@@ -310,8 +349,12 @@ class OpenAIChatProvider:
         if calls_raw: msg['tool_calls'] = [{'id':c['id'],'type':'function','function':{'name':c['name'],'arguments':c['arguments']}} for c in calls_raw]
         history.append(msg)
         calls = [decode_call(c['id'], c['name'], c['arguments']) for c in calls_raw]
+        tokens = _total(usage, ('prompt_tokens','completion_tokens'))
+        # A total_tokens above prompt+completion means tokens counted outside completion_tokens (e.g. reasoning): bill the larger.
+        if tokens is not None and isinstance(usage.get('total_tokens'), int): tokens = max(tokens, usage['total_tokens'])
         # 'length'/'content_filter'/missing finish reason => incomplete: no tool executes.
-        return Turn(calls, ''.join(text), usage, finish in ('stop','tool_calls'), _total(usage, ('prompt_tokens','completion_tokens')))
+        meta.update(total_ms=round((time.perf_counter()-t0)*1000, 1), finish_reason=finish, returned_model=returned)
+        return Turn(calls, ''.join(text), usage, finish in ('stop','tool_calls'), tokens, meta=meta)
     def add_results(self, history, calls, results):
         for c, r in zip(calls, results, strict=True):
             history.append({'role':'tool','tool_call_id':c.id,'content':json.dumps({'ok':r.ok,'code':r.code,'text':r.text})})
@@ -327,12 +370,25 @@ class OpenAIChatProvider:
             h = history[i]
             if h.get('role') == 'tool': out.append((i, [h['tool_call_id']]))
             elif (cid := _image_message_call(h, 'image_url')): out.append((i, [cid]))
+            # ADR-0015 (live): file contents written through tool arguments are never re-read by the model; large ones are prunable
+            elif h.get('role') == 'assistant' and sum(len((t.get('function') or {}).get('arguments') or '') for t in h.get('tool_calls') or ()) > BIG_ARGS:
+                out.append((i, [t['id'] for t in h['tool_calls']]))
         return out, None
     def prune(self, history, placeholders):
         new = list(history)
         for i, text in placeholders.items():
             h = history[i]
-            new[i] = {**h, 'content': text} if h.get('role') == 'tool' else _swap_images(h, 'image_url', {'type':'text','text':text})
+            if h.get('role') == 'assistant':  # keep each call (id, name, path); replace its large arguments by a reference
+                calls = []
+                for t in h['tool_calls']:
+                    a = t['function']['arguments']
+                    if len(a) > BIG_ARGS // 4:
+                        try: path = json.loads(a).get('path')
+                        except (ValueError, AttributeError): path = None
+                        a = json.dumps({**({'path': path} if isinstance(path, str) else {}), 'omitted': text})
+                    calls.append({**t, 'function': {**t['function'], 'arguments': a}})
+                new[i] = {**h, 'tool_calls': calls}
+            else: new[i] = {**h, 'content': text} if h.get('role') == 'tool' else _swap_images(h, 'image_url', {'type':'text','text':text})
         return new
     def pairs_error(self, history):
         return _pairs([x for h in history for x in ([('call', t['id']) for t in h.get('tool_calls') or ()] if h.get('role') == 'assistant'

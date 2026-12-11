@@ -1,7 +1,7 @@
 import base64, hashlib, json, os, re, sqlite3, tempfile, time
 from pathlib import Path
 
-SCHEMA_VERSION=4
+SCHEMA_VERSION=5
 ARTIFACT_REF='ah-artifact:'
 # Keys whose string values hold provider image payloads (Anthropic source.data, Responses image_url, Chat image_url.url).
 IMAGE_KEYS=('data','image_url','url')
@@ -29,6 +29,12 @@ MIGRATIONS={
     # Dependency provisioning state transitions per tool call (append-only; ADR-0008).
     4:'''CREATE TABLE IF NOT EXISTS provisioning(id INTEGER PRIMARY KEY, run_id TEXT, call_id TEXT, state TEXT, detail TEXT, ts REAL);
         CREATE INDEX IF NOT EXISTS provisioning_call ON provisioning(run_id,call_id);''',
+    # Reference-app audits (ADR-0011): the explored transition graph. Hierarchies and screenshots live in the artifact store.
+    # event status: untested, done, blocked (policy), failed, needs_model. steps are append-only.
+    5:'''CREATE TABLE IF NOT EXISTS audits(id TEXT PRIMARY KEY, serial TEXT, package TEXT, config TEXT, status TEXT, stats TEXT, created REAL, updated REAL);
+        CREATE TABLE IF NOT EXISTS audit_states(audit_id TEXT, state TEXT, screen TEXT, first_step INTEGER, elements TEXT, hierarchy TEXT, screenshot TEXT, PRIMARY KEY(audit_id,state));
+        CREATE TABLE IF NOT EXISTS audit_events(audit_id TEXT, state TEXT, event TEXT, status TEXT, detail TEXT, PRIMARY KEY(audit_id,state,event));
+        CREATE TABLE IF NOT EXISTS audit_steps(audit_id TEXT, step INTEGER, from_state TEXT, event TEXT, to_state TEXT, mode TEXT, ms REAL, effect TEXT, ts REAL, PRIMARY KEY(audit_id,step));''',
 }
 
 class ArtifactStore:
