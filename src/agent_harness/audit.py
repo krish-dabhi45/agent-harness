@@ -72,7 +72,7 @@ class Explorer:
         self.reasoner, self.log = reasoner, log or (lambda *a: None)
         self.entered = {}  # text value -> field name, for lifecycle observation
         self.target = None
-        self.bad = set()  # (state, event, expected state) transitions that did not repeat
+        self.bad = __import__('collections').Counter()  # (state, event, expected state) -> times it did not repeat; dropped at 2 (one may be timing)
         self._nav_swipes = 0
         self.stats = {'steps': 0, 'interactions': 0, 'model_calls': 0, 'model_tokens': 0, 'restarts': 0, 'redundant': 0, 'stale': 0, 'left_app': 0, 'revisits': 0, 'elapsed': 0.0, 'inferred_inputs': 0}
 
@@ -86,10 +86,14 @@ class Explorer:
             for k in ('device_build', 'app_version'):  # a different emulator image or a reinstalled app on the same serial is a different target
                 if stored.get(k) and stored[k] != getattr(self.d, k, None): raise ValueError(f'resume refused: {k} changed since the audit began ({stored[k]} → {getattr(self.d, k, None)})')
             self.stats |= json.loads(row[2] or '{}')
+            # Budgets are totals over the whole audit. A resume that cannot take one more step is refused with the way out,
+            # instead of returning the same budget_exhausted summary (ADR-0016 live: two such resumes added nothing).
+            used = [f"{k} {self.stats[u]:g} of {self.cfg[k]:g}" for k, u in (('max_steps', 'steps'), ('max_actions', 'interactions'), ('max_seconds', 'elapsed')) if self.stats[u] >= self.cfg[k]]
+            if used: raise ValueError(f'audit {self.id}: budget already used ({", ".join(used)}). Budgets are totals for the whole audit: resume with larger values (for example max_steps {self.stats["steps"] + 250}, max_seconds {int(self.stats["elapsed"]) + 1500})')
             for v, f in json.loads(row[2] or '{}').get('entered', {}).items(): self.entered[v] = f
             return True
         with self.db: self.db.execute('INSERT INTO audits VALUES(?,?,?,?,?,?,?,?)', (self.id, self.d.serial, self.d.package,
-            json.dumps({**self.cfg, 'package': self.d.package, 'serial': self.d.serial, 'app_version': getattr(self.d, 'app_version', None), 'device_build': getattr(self.d, 'device_build', None)}), 'running', '{}', time.time(), time.time()))
+            json.dumps({**self.cfg, 'package': self.d.package, 'serial': self.d.serial, 'app_version': getattr(self.d, 'app_version', None), 'device_build': getattr(self.d, 'device_build', None), 'display': getattr(self.d, 'display', None)}), 'running', '{}', time.time(), time.time()))
         return False
 
     def _elapsed(self):
@@ -172,8 +176,23 @@ class Explorer:
             if ev.startswith('scroll:') and a != b: scrolls.add((a, ev, b))
         g = {}
         for a, ev, b in [(a, ev, b) for (a, ev), b in last.items()] + sorted(scrolls):
-            if a != b and (a, ev, b) not in self.bad: g.setdefault(a, {}).setdefault(b, ev)
+            if a != b and self.bad[a, ev, b] < 2: g.setdefault(a, {}).setdefault(b, ev)
         return g
+
+    async def launched(self):
+        """Cold launch, then observe until two reads agree: a splash or loading screen that advances on a timer is not the
+        start state (ADR-0016 live: routes recorded from a splash did not replay and the audit stopped at 66 of 400 steps)."""
+        await self.d.launch(restart=True); obs = await self.observe(); wait = self.cfg.get('launch_settle', 1.5 if self.cfg.get('settle', 0.25) else 0)
+        for _ in range(4 if wait else 0):
+            await asyncio.sleep(wait); new = await self.observe()
+            if new['state'] == obs['state']: break
+            obs = new
+        # A stable screen of the app with nothing to act on but Back is a splash or loading screen, not the start state
+        # (ADR-0016 live, offline phone: a 27 s splash was audited as the whole app, "completed" after 3 steps).
+        end = time.monotonic() + self.cfg.get('launch_timeout', 60)
+        while wait and self.d.in_app(obs) and len(events_of(obs['elements'])) == 1 and time.monotonic() < end:
+            await asyncio.sleep(2 * wait); obs = await self.observe()
+        return obs
 
     def route(self, start):
         """Path to the current navigation target while it is reachable and unexplored; otherwise pick the nearest new one.
@@ -228,6 +247,7 @@ class Explorer:
             or next((v for v, f in self.entered.items() if f == name), f'Audit {len(self.entered)+1}')
 
     async def do(self, obs, ev, mode):
+        self.current = (obs['state'], ev)  # what was in progress if the device driver dies
         kind, key = ev.split(':', 1)
         e = next((x for x in obs['elements'] if kind != 'key' and element_key(x) == key and 'disabled' not in x['flags']), None)
         if kind != 'key' and not e:
@@ -297,7 +317,7 @@ class Explorer:
         self._clock = (self.stats['elapsed'], t0)  # time budget is cumulative across resumes
         self.log('audit', self.id, 'resumed' if resumed else 'started')
         try:
-            await self.d.launch(restart=True); obs = await self.observe(); outside = 0; caused = False; ads = 0; status = None
+            obs = await self.launched(); outside = 0; caused = False; ads = 0; status = None
             while self.stats['steps'] < self.cfg['max_steps'] and self.stats['interactions'] < self.cfg['max_actions'] and self._elapsed() < self.cfg['max_seconds']:
                 if getattr(self.d, 'is_ad', lambda o: False)(obs):
                     # an ad in front: wait for its countdown, then the system Back key; never tap it, never relaunch (that shows another)
@@ -328,22 +348,33 @@ class Explorer:
                     obs = await self.do(obs, ev, 'explore') or obs; restarted = False; continue
                 route = self.route(obs['state'])
                 if route:
-                    _, ev, expect = route[0]; target = route[-1][2]
+                    _, ev, expect = route[0]
                     new = await self.do(obs, ev, 'navigate')
                     if new and ev.startswith('scroll:') and new['state'] == obs['state'] and texts(new) != texts(obs) and self._nav_swipes < self.cfg['max_swipes']:
                         self._nav_swipes += 1  # still moving through rows of the same kinds: keep scrolling toward the target
                     elif not new or new['state'] != expect:  # the app did not repeat the recorded transition: do not rely on it again
-                        self.bad.add((obs['state'], ev, expect)); self.stats['nav_diverged'] = self.stats.get('nav_diverged', 0)+1
+                        self.bad[obs['state'], ev, expect] += 1; self.stats['nav_diverged'] = self.stats.get('nav_diverged', 0)+1
                     if new and new['state'] != obs['state']: self._nav_swipes = 0
                     obs = new or obs; continue
                 if restarted:  # nothing untested is reachable from the launch state any more (earlier actions changed app data)
                     with self.db: self.db.execute("UPDATE audit_events SET status='unreachable' WHERE audit_id=? AND status='untested'", (self.id,))
                     break
-                await self.d.launch(restart=True); self.stats['restarts'] += 1; restarted = True; caused = False; obs = await self.observe()
+                obs = await self.launched(); self.stats['restarts'] += 1; restarted = True; caused = False
                 self._step(None, 'restart', obs['state'], 'restart', 0, {'values_seen': self.visible(obs)})
             if status is None: status = 'completed' if not self._remaining() else 'budget_exhausted'
         except asyncio.CancelledError: self._save('interrupted'); raise
-        except DeviceError as e: self.stats['error'] = f'{e.code}: {e}'; self._save('failed'); raise
+        except DeviceError as e:
+            self.stats['error'] = f'{e.code}: {e}'
+            if e.code == 'UNAVAILABLE' and getattr(self, 'current', None):
+                # ADR-0016 live: one screen made the driver time out; every resume walked back to it and died again. The
+                # action in progress is not retried; a second driver failure from the same state blocks the rest of it.
+                st, ev = self.current; fails = self.stats.setdefault('driver_failures', {}); fails[st] = fails.get(st, 0) + 1
+                why = f'the device driver failed during or right after this action ({str(e)[:120]}); not retried'
+                if (self.db.execute('SELECT status FROM audit_events WHERE audit_id=? AND state=? AND event=?', (self.id, st, ev)).fetchone() or [''])[0] == 'untested':
+                    self._mark(st, ev, 'blocked', reason=why)
+                if fails[st] >= 2:
+                    with self.db: self.db.execute("UPDATE audit_events SET status='blocked', detail=json_set(detail,'$.reason',?) WHERE audit_id=? AND state=? AND status='untested'", (why, self.id, st))
+            self._save('failed'); raise
         self.stats['seconds'] = round(self._elapsed(), 1); self._save(status)
         return self.summary()
 

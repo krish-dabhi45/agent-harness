@@ -156,6 +156,24 @@ async def direct_fetch(url, deadline=FETCH_DEADLINE, max_bytes=MAX_FETCH_BYTES, 
                 return record, bytes(raw)
         raise WebError('NETWORK_BLOCKED', f'more than {MAX_REDIRECTS} redirects')
 
+HOP_HEADERS = frozenset({'host', 'connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade', 'accept-encoding', 'content-length', 'content-encoding'})
+
+async def pinned_request(url, method='GET', headers=None, max_bytes=8 * MAX_FETCH_BYTES, resolver=check_url, transport=None):
+    """One request (no redirect following) to the address validated for its host, so the address that was checked is
+    the one connected to (ADR-0016 §15: closes the browser's DNS check-versus-use gap). Returns (status, [(name, value)],
+    decoded body); raises WebError when the body exceeds max_bytes."""
+    url, host, ips = await resolver(url)
+    u = urlsplit(url); ip = ips[0]
+    netloc = (f'[{ip}]' if ':' in ip else ip) + (f':{u.port}' if u.port else '')
+    hdrs = {k: v for k, v in (headers or {}).items() if k.lower() not in HOP_HEADERS} | {'Host': u.netloc.rsplit('@', 1)[-1]}
+    async with asyncio.timeout(FETCH_DEADLINE), httpx.AsyncClient(transport=transport, follow_redirects=False, trust_env=False, timeout=httpx.Timeout(10, read=15)) as client:
+        async with client.stream(method, urlunsplit((u.scheme, netloc, u.path or '/', u.query, '')), headers=hdrs, extensions={'sni_hostname': host} if u.scheme == 'https' else {}) as r:
+            body = bytearray()
+            async for block in r.aiter_bytes():
+                body += block
+                if len(body) > max_bytes: raise WebError('OUTPUT_LIMIT', f'response larger than {max_bytes} bytes')
+            return r.status_code, [(k, v) for k, v in r.headers.multi_items() if k.lower() not in HOP_HEADERS], bytes(body)
+
 # --- MCP providers --------------------------------------------------------------------------------------------------
 def bounded_transport(inner, limit=MAX_MCP_RESPONSE):
     """httpx2 transport wrapper: caps response bodies and remembers error statuses (the SDK does not expose them).

@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from .execution import Executor, lock_exclusive
 from .kernel import Kernel
+from . import objective
 from .providers import FixtureProvider
 from . import models
 from .state import State
@@ -232,7 +233,10 @@ class Service:
                         if not (d in ('approve','deny') or (isinstance(d,dict) and sorted(d)==gated and all(v in ('approve','deny') for v in d.values()))):
                             raise ValueError('approval must be "approve", "deny" or a decision for each gated call: '+', '.join(gated))
                         data['approval']=d; self.state.save(rid,'paused',data)
-                    if op=='continue': k.follow_up(rid,msg['text'],[image_data(tools.path(x)) for x in images])
+                    if op=='continue':
+                        ob=msg.get('objective_budget')  # ADR-0016 §4: the only way to add to a used objective budget
+                        if ob is not None and (not isinstance(ob,dict) or set(ob)-{'tokens','seconds','segments'}): raise ValueError('objective_budget must be an object with tokens, seconds and/or segments')
+                        k.follow_up(rid,msg['text'],[image_data(tools.path(x)) for x in images],objective_budget=ob)
                     if op=='recover':
                         try: status,data=k.recover(rid)
                         finally: await tools.close(); await p.close()
@@ -245,8 +249,15 @@ class Service:
                     if not isinstance(msg.get('allow_skips',False),bool): raise ValueError('allow_skips must be boolean')
                     # verify_tests: the verifier is a test suite; a pass needs recognized test results, not only exit status 0.
                     if not isinstance(msg.get('verify_tests',False),bool) or (msg.get('verify_tests') and not verify): raise ValueError('verify_tests must be boolean and needs verify')
+                    # objective (ADR-0016, optional): cumulative budgets and automatic continuation; never applied to ordinary runs
+                    obj=msg.get('objective')
+                    if obj is not None and (not isinstance(obj,dict) or set(obj)-{'budget_tokens','budget_seconds','max_segments','constraints'}): raise ValueError('objective must be an object with budget_tokens, budget_seconds, max_segments, constraints')
                     rid=k.create(task,attachments,verify,protect,msg.get('allow_skips',False),msg.get('verify_tests',False))
-                    status,data=self.state.load(rid); data.update(ide_write=allow_write,ide_web=web); self.state.save(rid,status,data)
+                    status,data=self.state.load(rid); data.update(ide_write=allow_write,ide_web=web)
+                    if obj is not None:
+                        try: objective.create(data,task,**obj)
+                        except ValueError: self.state.save(rid,'cancelled',data); raise
+                    self.state.save(rid,status,data)
                 self.emit('reply',id=request,ok=True,run_id=rid,context=self.state.load(rid)[1].get('context'))
                 self.active=asyncio.create_task(self._run(k,rid,p,tools,pause))
                 await asyncio.sleep(0)
@@ -378,13 +389,17 @@ class Service:
 
     async def _run(self,k,rid,p,tools,pause):
         try:
-            status,data=await k.run(rid,pause_after_turns=pause)
+            st,d=self.state.load(rid)
+            if objective.active(d):  # an operator resume or message re-activates a paused objective
+                d['objective_state']['status']='active'; self.state.save(rid,st,d)
+                status,data=await objective.pursue(k,rid,k.output,pause)
+            else: status,data=await k.run(rid,pause_after_turns=pause)
             ctx=data.get('context') or {}
             if ctx.get('source')=='observed_overflow':
                 # Remember the learned window for later runs of this model in this service.
                 for m in self.model_cache.get(k.provider.name,()):
                     if m['id']==k.provider.model: m.update(context=ctx['window'],limits_source='observed_overflow')
-            self.emit('finished',run_id=rid,status=status,reason=data.get('reason',''))
+            self.emit('finished',run_id=rid,status=status,reason=data.get('reason',''),**({'objective':data['objective_state']['status']} if data.get('objective_state') else {}))
         except asyncio.CancelledError:
             # Report what the kernel recorded (cancelled, or recovery_required when an interrupted action's effect is unknown).
             try: status,data=self.state.load(rid)

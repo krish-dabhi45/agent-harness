@@ -277,8 +277,8 @@ class CodeIndex:
                         try: self.watcher.add(d/'.git', '.git')  # .git/HEAD rewritten = checkout -> full reconciliation
                         except (PermissionError, FileNotFoundError): pass
                 except (PermissionError, FileNotFoundError): continue  # unreadable or gone: not indexed; re-walked on chmod/create
-                except OSError as e:
-                    self.watcher.close(); self.watcher = None; self.reason = f'watch limit or error ({e.strerror or e}); switched to polling'; self._start_poller()
+                except OSError as err:
+                    self.watcher.close(); self.watcher = None; self.reason = f'watch limit or error ({err.strerror or err}); switched to polling'; self._start_poller()
             self.ignore.load_dir(rel_dir)
             try: entries = list(os.scandir(d))
             except (FileNotFoundError, NotADirectoryError, PermissionError): continue

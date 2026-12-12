@@ -48,6 +48,11 @@ def parser():
     p.add_argument('--research',help='Public app name to research through web search (advertised features; untrusted)')
     p.add_argument('--name',help='Name of the redesigned app in the PRD')
     p.add_argument('--protect',action='append',default=[],metavar='PATH',help='Evaluator file, expected outcome or evidence the agent must not change (file tools refuse it; any change blocks the run)')
+    p.add_argument('--objective',action='store_true',help='Treat the task as a persistent objective: continue automatically across segments while files change or the check improves, within the cumulative budgets below (ADR-0016)')
+    p.add_argument('--objective-tokens',type=int,metavar='N',help='Objective: cumulative token budget over all segments')
+    p.add_argument('--objective-seconds',type=int,metavar='N',help='Objective: cumulative wall-time budget over all segments')
+    p.add_argument('--objective-segments',type=int,default=10,metavar='N',help='Objective: most execution segments (default 10)')
+    p.add_argument('--objective-constraint',action='append',default=[],metavar='TEXT',help='Objective: a constraint restated in every continuation (repeatable)')
     p.add_argument('--verify-tests',action='store_true',help='The --verify command is a test suite: passing needs recognized test results (pytest, unittest, node:test/TAP, Jest, Dart), not only exit status 0')
     p.add_argument('--allow-skips',action='store_true',help='Accept a verifier pass that reports skipped tests (refused by default)')
     p.add_argument('--skill',action='append',metavar='NAME',help='Offer only these approved skills (default: every skill in <state dir>/skills.json)')
@@ -99,6 +104,7 @@ def start_settings(a):
     """Settings fixed when a run is created (budgets, limits, verifier, protected paths)."""
     msg={'protect':a.protect,'allow_skips':a.allow_skips,**({'verify_tests':True} if a.verify_tests else {})}
     if a.verify: msg['verify']=shlex.split(a.verify)
+    if a.objective: msg['objective']={'budget_tokens':a.objective_tokens,'budget_seconds':a.objective_seconds,'max_segments':a.objective_segments,'constraints':a.objective_constraint}
     if a.strict_tokens: msg['strict_tokens']=True if a.strict_tokens=='reserve' else 'guaranteed'
     for k in ('max_turns','max_calls','max_seconds','max_tokens','context_window','max_output','max_images','reasoning_effort'):
         if getattr(a,k) is not None: msg[k]=getattr(a,k)

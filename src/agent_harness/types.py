@@ -6,7 +6,11 @@ from typing import Any, Protocol, Callable
 ERROR_CODES = frozenset({'INVALID_ARGUMENT','NOT_FOUND','DENIED','CONFLICT','DEPENDENCY_MISSING','INSTALL_REQUIRED','RATE_LIMITED',
     'TIMEOUT','OUTPUT_LIMIT','UNSUPPORTED','NETWORK_BLOCKED','CANCELLED','RECOVERY_REQUIRED','INTERNAL',
     # Dependency provisioning (plan section 11).
-    'PACKAGE_UNAVAILABLE','INCOMPATIBLE_PLATFORM','NETWORK_ERROR','VERIFICATION_FAILED'})
+    'PACKAGE_UNAVAILABLE','INCOMPATIBLE_PLATFORM','NETWORK_ERROR','VERIFICATION_FAILED',
+    # ADR-0016: the device needs the operator (lock screen, system window); repeated, it stops the run as blocked.
+    'DEVICE_BLOCKED',
+    # ADR-0016 §3: an identical call whose result is already known (not executed, or executed with identical output again).
+    'REPEATED'})
 
 @dataclass(frozen=True)
 class Call:

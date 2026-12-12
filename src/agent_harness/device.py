@@ -6,8 +6,9 @@ Ownership: the MCP SDK starts `maestro mcp` in its own process group and kills o
 driver (dev.mobile.maestro) is stopped only when this backend started it; any other automation holding the device is reported
 as DEVICE_BUSY, never terminated. A run-owned lease (flock, released by the OS if the process dies) serializes device use.
 Normalization follows App Factory's android-screen.mjs `flatten` (krish-dabhi45/app-factory f309cf0, MIT)."""
-import asyncio, fcntl, hashlib, json, os, re, shutil, time
+import asyncio, hashlib, json, os, re, shutil, time
 from pathlib import Path
+from .execution import lock_exclusive
 
 MAESTRO_VERSION = '2.11.0'
 SDK = Path(os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT') or Path.home()/'Android'/'Sdk')
@@ -126,10 +127,19 @@ def element_key(e):
 def signature(focus, els):
     """Content-free state identity (DroidBot's view-signature idea): window plus the set of element identities and their
     enabled/checked flags. Free text of unnamed labels is excluded, so clocks and counters do not create new states;
-    repeated rows collapse (set semantics)."""
-    parts = sorted({f"{element_key(e)}|{'d' if 'disabled' in e['flags'] else ''}{'c' if 'checked' in e['flags'] else ''}"
-                    for e in els if not e['rid'].startswith('com.android.systemui')})
-    return hashlib.sha256(json.dumps([focus, parts]).encode()).hexdigest()[:16]
+    repeated rows collapse (set semantics).
+    ADR-0016 M4: content inside a scrolling container counts by resource id only, so scroll positions and changing data in
+    a feed (card labels, counters) stay one state; fixed chrome keeps its full identity, and a selected tab is part of it."""
+    els = [e for e in els if not e['rid'].startswith('com.android.systemui')]
+    scrolls = [e for e in els if 'scroll' in e['flags'] and 'bounds' in e]
+    def scrolled(e):
+        b = e.get('bounds')
+        return b is not None and any(s is not e and s['bounds'][0] <= b[0] and s['bounds'][1] <= b[1] and b[2] <= s['bounds'][2] and b[3] <= s['bounds'][3] for s in scrolls)
+    parts = set()
+    for e in els:
+        key = (f"{e['cls']}|{e['rid']}" if e['rid'] else None) if scrolled(e) else element_key(e)
+        if key: parts.add(f"{key}|{'d' if 'disabled' in e['flags'] else ''}{'c' if 'checked' in e['flags'] else ''}{'s' if 'selected' in e['flags'] else ''}")
+    return hashlib.sha256(json.dumps([focus, sorted(parts)]).encode()).hexdigest()[:16]
 
 def compact(els):
     """One line per element for a model (App Factory's line format, with refs)."""
@@ -147,23 +157,39 @@ def parse_focus(text):
 
 # ───────────── lease ─────────────
 class Lease:
-    """Exclusive, run-owned claim on one device serial. flock: released by the kernel when the holder dies (no stale lease)."""
+    """Exclusive, run-owned claim on one device serial. flock/msvcrt lock: released by the OS when the holder dies (no stale lease)."""
     def __init__(self, directory, serial, owner):
         self.path = Path(directory)/f'{re.sub(r"[^A-Za-z0-9._-]", "_", serial)}.lease'; self.owner = owner; self.fd = None
     def acquire(self):
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
-        try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try: lock_exclusive(fd)
         except BlockingIOError:
-            held = os.read(fd, 4096).decode(errors='replace'); os.close(fd)
+            try: held = os.read(fd, 4096).decode(errors='replace')
+            except OSError: held = ''  # Windows: the holder's locked byte cannot be read
+            os.close(fd)
             raise DeviceError('DEVICE_BUSY', f'device is leased by another run: {held or "unknown holder"}') from None
         os.ftruncate(fd, 0); os.write(fd, json.dumps({**self.owner, 'pid': os.getpid(), 'since': time.time()}).encode()); self.fd = fd
     def release(self):
         if self.fd is not None:
-            try: os.ftruncate(self.fd, 0); fcntl.flock(self.fd, fcntl.LOCK_UN)
-            finally: os.close(self.fd); self.fd = None
+            try: os.ftruncate(self.fd, 0)
+            finally: os.close(self.fd); self.fd = None  # closing the fd releases the lock
 
 # ───────────── device ─────────────
+def crashes(log, package):
+    """Crashes of `package` in `logcat -b crash` text: [{'key', 'at', 'exception', 'frame'}], oldest first. Only the given
+    package's own crash records are read (ADR-0016 live: the app crashed on start and the model saw only another app)."""
+    out, lines = [], log.splitlines()
+    for i, l in enumerate(lines):
+        m = re.search(r'^(\S+ \S+)\s+(\d+).*AndroidRuntime: Process: ' + re.escape(package) + r', PID: (\d+)', l)
+        if not m: continue
+        body = [x.split('AndroidRuntime: ', 1)[-1].strip() for x in lines[i+1:i+60] if f' {m.group(3)} ' in x and 'AndroidRuntime: ' in x]
+        exc = [b for b in body if not b.startswith('at ') and not b.startswith('...')]
+        frame = next((b for b in body if b.startswith('at ' + package)), None)
+        cause = [b for b in exc if b.startswith('Caused by:')]
+        out.append({'key': f'{m.group(1)}/{m.group(3)}', 'at': m.group(1), 'exception': (cause[-1] if cause else exc[0] if exc else 'unknown')[:300], 'frame': frame})
+    return out
+
 class AndroidDevice:
     """One authorized app on one leased device. Every read returns an observation id; actions name the observation they
     were chosen from, and a target that has moved or vanished since is rejected (STALE_ELEMENT) rather than guessed."""
@@ -203,6 +229,10 @@ class AndroidDevice:
             self.boot_id = (await self._sh('cat /proc/sys/kernel/random/boot_id')).strip()
             # not installed yet is allowed (device_install may install it); launching it then reports NOT_FOUND
             self.device_build = (await self._sh('getprop ro.build.fingerprint')).strip()
+            # display geometry for design measurements in dp (ADR-0016 M4): the override value wins over the physical one
+            size, dens = await self._sh('wm size', check=False), await self._sh('wm density', check=False)
+            wh, dpi = re.findall(r'(\d+)x(\d+)', size), re.findall(r'(\d+)', dens)
+            self.display = {'width_px': int(wh[-1][0]), 'height_px': int(wh[-1][1]), 'density_dpi': int(dpi[-1])} if wh and dpi else None
             self.installed = (await self._sh(f'pm path {self.package}', check=False)).startswith('package:')
             self.app_version = re.findall(r'(versionCode=\S+|lastUpdateTime=[^\n]+)', await self._sh(f'dumpsys package {self.package}'))[:2]
             await self._refuse_foreign(driver_too=True)
@@ -295,6 +325,13 @@ class AndroidDevice:
     def is_ad(self, obs): return bool(AD_ACTIVITY.search(obs.get('activity_class') or obs.get('activity') or ''))
     def in_app(self, obs): return obs['package'] == self.package and not self.is_ad(obs)
 
+    async def crash(self):
+        """The newest crash of the authorized app in the system crash log that was not reported yet, or None."""
+        found = crashes(await self._sh('logcat -d -b crash', check=False), self.package)
+        seen = self.__dict__.setdefault('_crashes_seen', set()); new = [c for c in found if c['key'] not in seen]
+        seen.update(c['key'] for c in found)
+        return new[-1] if new else None
+
     async def _act(self, obs_id, *cmd):
         if not self.last or self.last['id'] != obs_id: raise DeviceError('STALE_SCREEN', 'that observation is no longer current: observe the screen again')
         # Back is a system key: allowed over an ad or a system window (no package: lock screen, shade, system dialog), never another app
@@ -347,8 +384,15 @@ class AndroidDevice:
         out, err = await asyncio.wait_for(p.communicate(), 60)
         name = out.decode(errors='replace').strip()
         if p.returncode or name != self.package: raise DeviceError('DENIED', f'{Path(apk).name} is package {name or "unknown"} ({err.decode(errors="replace").strip()[:120]}); the grant covers only {self.package}')
-        r = (await self._adb('install', '-r', str(apk), timeout=180, check=False)).decode(errors='replace')
-        if 'Success' not in r: raise DeviceError('UNAVAILABLE', f'install failed: {r.strip()[-300:]}')
+        r = (await self._adb('install', '-r', str(apk), timeout=180, check=False)).decode(errors='replace'); note = ''
+        if 'INSTALL_FAILED_UPDATE_INCOMPATIBLE' in r:
+            # A rebuild signed with a new debug key (ADR-0016 live: build.sh regenerates its keystore) cannot update the
+            # installed build. The grant covers this package only, so it is uninstalled (its app data is lost) and installed once.
+            await self._adb('uninstall', self.package, timeout=60, check=False)
+            r = (await self._adb('install', str(apk), timeout=180, check=False)).decode(errors='replace')
+            note = 'the installed build had another signing key, so it was uninstalled first: app data was cleared'
+        if 'Success' not in r: raise DeviceError('CONFLICT' if 'INSTALL_FAILED' in r else 'UNAVAILABLE', f'install failed: {r.strip()[-300:]}')
+        self.signing_note = note
         self.app_version = re.findall(r'(versionCode=\S+|lastUpdateTime=[^\n]+)', await self._sh(f'dumpsys package {self.package}'))[:2]
         self.stats['actions'] += 1; self.last = None
         return self.app_version

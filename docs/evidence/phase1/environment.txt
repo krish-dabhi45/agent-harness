@@ -1,7 +1,0 @@
-2026-12-09T05:46:53Z
-Linux 7.0.0-44-generic x86_64
-Python 3.12.16
-v22.21.1
-4
-{'httpx': '0.29.0', 'jsonschema': '4.26.0', 'pytest': '9.2.0', 'openai': '2.54.0', 'anthropic': '0.125.0'}
-ripgrep: not on PATH for subprocesses (search_code uses python fallback)

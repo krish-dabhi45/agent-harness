@@ -158,7 +158,7 @@ class Tools:
                 self.register('device_install',f'Install an APK built in the workspace onto the device. Only a build of {pkg} is accepted (package name checked); no runtime permissions are granted.',
                     schema({'path':P},['path']),self.device_install,False)
             self.register('device_launch',f'Start {pkg} at its launcher screen (restart: force-stop it first).',schema({'restart':{'type':'boolean'}},[]),self.device_launch,False)
-            self.register('device_audit',f'Explore {pkg} autonomously (deterministic; destructive, paid and external actions are not executed unless the operator authorized their labels), persist states, transitions and screenshots, and return the summary and a validated PRD (stored as an artifact). Items needing judgement are listed as needs_model. audit_id resumes an interrupted audit.',
+            self.register('device_audit',f'Explore {pkg} autonomously (deterministic; destructive, paid and external actions are not executed unless the operator authorized their labels), persist states, transitions and screenshots, and return the summary and a validated PRD (stored as an artifact). Items needing judgement are listed as needs_model. audit_id resumes an interrupted audit; max_steps and max_seconds are totals for the whole audit, so a resume after budget_exhausted must pass larger values.',
                 schema({'max_steps':{'type':'integer','minimum':1,'maximum':500},'max_seconds':{'type':'integer','minimum':10,'maximum':3600},'audit_id':{'type':'string','pattern':'^[a-f0-9]{12}$'},
                         'inputs':{'type':'object','maxProperties':20,'additionalProperties':{'type':'string','pattern':'^[A-Za-z0-9 ._@-]{1,64}$'}}},[]),self.device_audit,False)
         # Skills (ADR-0012): approved guidance, loaded progressively; never a permission.
@@ -493,13 +493,19 @@ class Tools:
         if mime.startswith('image/'):
             return Result(True,f'Original image artifact {artifact} ({mime}, {len(raw)} bytes) attached.',{'mime':mime,'data':base64.b64encode(raw).decode('ascii')},artifact=artifact)
         text=raw.decode('utf-8','replace')  # offsets count Unicode code points, so pages never split a character
-        return Result(True,json.dumps({'artifact':artifact,'total_chars':len(text),'offset':offset,'text':text[offset:offset+limit]},ensure_ascii=False))
+        end=min(len(text),offset+limit)  # next_offset: ADR-0016 live, a model re-read offset 0 eleven times without it
+        return Result(True,json.dumps({'artifact':artifact,'total_chars':len(text),'offset':offset,'next_offset':end if end<len(text) else None,
+                                       'remaining_chars':len(text)-end,'text':text[offset:end]},ensure_ascii=False))
     def _journal(self):
         src,cid=self.history_source,CALL_ID.get()
         if not src or not cid: return None
         return lambda state,**detail: src[0].provision(src[1],cid,state,detail)
     async def run_capability(self,capability,argv,timeout=60): return await self.resolver.run(capability,argv,timeout,self._journal())
     async def run_command(self,argv,timeout=60):
+        # Commands get no stdin, so a command that reads it can only wait out its timeout (ADR-0016 live: `cat /dev/stdin`
+        # sent 15 times, 60 s each). Refused before it starts, with the way to do what it was presumably for.
+        if any(a in ('/dev/stdin','/proc/self/fd/0','-') for a in argv[1:]) or (len(argv)==1 and os.path.basename(argv[0]) in ('cat','tee','python3','python','sh','bash')):
+            return Result(False,'Not run: commands get no standard input here, so this would only wait until its timeout. To create or change a file, use write_file or edit_file (content_lines); to run a script, write it to a file first and pass its path.',code='INVALID_ARGUMENT')
         r=await self.executor.run(argv,timeout)
         capability=self.resolver.by_executable(argv[0]) if r.code=='DEPENDENCY_MISSING' and self.resolver else None
         if not capability: return r
@@ -558,11 +564,16 @@ class Tools:
         async def go(d):
             o=await d.observe(screenshot)
             head=f'observation {o["id"]} · foreground {o["package"]}/{o["activity"]}'+('' if d.in_app(o) else f' (NOT the authorized app {d.package}: actions are refused; use device_back or device_launch)')
+            c=await d.crash() if not d.in_app(o) and hasattr(d,'crash') else None
+            if c: head+=f'\nThe authorized app {d.package} CRASHED (system crash log, {c["at"]}): {c["exception"]}'+(f' {c["frame"]}' if c['frame'] else '')+'. Fix the cause in the source, rebuild and reinstall; relaunching will crash again.'
             img={'mime':'image/png','data':base64.b64encode(o['png']).decode()} if screenshot else None
             sha=self._store(o['png'],'image/png') if screenshot and d.in_app(o) else None
             # another app's content never reaches the model, not even its id-less views
             # Q05 provenance, journaled with the action: which device, observation, app window and screenshot bytes
             prov={'kind':'device_screen','serial':d.serial,'device_build':getattr(d,'device_build',None),'observation':o['id'],'package':o['package'],'activity':o['activity'],'screenshot':sha,'ts':o['ts']}
+            if o['package'] is None:  # lock screen, notification shade or a system dialog: polling will not clear it
+                return Result(False,head+': a system window is in front. Try device_back or device_launch once; if it stays, the operator must unlock or clear the device (do not wait and retry).',
+                              code='DEVICE_BLOCKED',observation=prov)
             return Result(True,head+('\n'+compact(o['elements']) if d.in_app(o) else ''),img if d.in_app(o) else None,observation=prov,artifact=sha if d.in_app(o) else None)
         return await self._device(go)
     async def device_tap(self,observation,element):
@@ -577,19 +588,29 @@ class Tools:
     async def device_install(self,path):
         p=self.path(path)
         if not p.is_file() or p.suffix!='.apk' or p.stat().st_size>300_000_000: return Result(False,'path must be an .apk file in the workspace (at most 300 MB)',code='INVALID_ARGUMENT')
-        async def go(d): v=await d.install(p); return Result(True,f'installed {path} ({", ".join(v)}); launch it with device_launch')
+        async def go(d): v=await d.install(p); n=getattr(d,'signing_note',''); return Result(True,f'installed {path} ({", ".join(v)})'+(f'; {n}' if n else '')+'; launch it with device_launch')
         return await self._device(go)
     async def device_launch(self,restart=False):
         async def go(d): await d.launch(restart); return Result(True,'launched; observe the screen')
         return await self._device(go)
-    async def device_audit(self,max_steps=150,max_seconds=900,audit_id=None,inputs=None):
+    async def device_audit(self,max_steps=None,max_seconds=None,audit_id=None,inputs=None):
         from .audit import Explorer
         from .prd import generate
         if not self.history_source: return Result(False,'device_audit runs inside a run (its state database holds the audit)',code='UNSUPPORTED')
         async def go(d):
             state=self.history_source[0]
-            ex=Explorer(d,state,audit_id,{'max_steps':max_steps,'max_seconds':max_seconds,'inputs':inputs or {},'allow':self.device_grant['allow']})
-            summary=await ex.run()
+            # Omitted budgets: 150 steps / 900 s for a new audit, and that much more than already used on a resume (ADR-0016 live:
+            # a model resumed ten times without max_steps). Explicit values are totals for the whole audit.
+            row=state.db.execute('SELECT stats FROM audits WHERE id=?',(audit_id,)).fetchone() if audit_id else None
+            used=json.loads(row[0] or '{}') if row else {}
+            cfg={'max_steps':max_steps if max_steps is not None else used.get('steps',0)+150,'max_seconds':max_seconds if max_seconds is not None else int(used.get('elapsed',0))+900}
+            cfg['max_actions']=cfg['max_steps']  # one interaction per step at most: the step total is the limit
+            ex=Explorer(d,state,audit_id,{**cfg,'inputs':inputs or {},'allow':self.device_grant['allow']})
+            from .device import DeviceError
+            try: summary=await ex.run()
+            except DeviceError as e:  # progress made before a driver failure is part of the result (not "no change")
+                n=state.db.execute('SELECT count(*) FROM audit_states WHERE audit_id=?',(ex.id,)).fetchone()[0]
+                raise DeviceError(e.code,f'{e} (audit {ex.id} so far: {ex.stats["steps"]} steps, {n} states; resume with the same audit_id)') from None
             r=generate(state.db,ex.id)
             sha=self._store(r['markdown'].encode(),'text/markdown')
             needs=[json.loads(x)['needs_model'] for (x,) in state.db.execute("SELECT detail FROM audit_events WHERE audit_id=? AND detail LIKE '%needs_model%'",(ex.id,))]

@@ -1,8 +1,9 @@
 """Release-status finalizer (plan Q08, ADR-0012): status is computed from evidence, never taken from the ledger's text.
 
-A PASSED entry counts only when every evidence file it names exists and, where its directory has a SHA256SUMS file,
-matches the recorded digest. Edited or missing evidence demotes the entry; a non-PASSED entry keeps the release an
-engineering preview. Usage: python -m agent_harness.ledger [repo root]  (exit 1 when evidence is missing or altered)"""
+A PASSED entry counts only when every evidence file it names exists and, where a SHA256SUMS file above it lists it
+(paths relative to that manifest), matches the recorded digest. `bundle.json#member` names a member of an evidence
+bundle ({"files": {member: {"sha256", "text"}}}): the member must exist and match the digest the bundle records.
+Edited or missing evidence demotes the entry; a non-PASSED entry keeps the release an engineering preview. Usage: python -m agent_harness.ledger [repo root]  (exit 1 when evidence is missing or altered)"""
 import hashlib, json, subprocess, sys
 from pathlib import Path
 
@@ -12,18 +13,38 @@ def _sums(d, cache):
         cache[d] = {line.split(maxsplit=1)[1].strip().lstrip('*'): line.split(maxsplit=1)[0] for line in f.read_text().splitlines() if line.strip()} if f.is_file() else None
     return cache[d]
 
+def _recorded(root, p, cache):
+    """(manifest dir, digest) from the nearest SHA256SUMS above p that lists it, else (None, None)."""
+    for d in p.parents:
+        sums = _sums(d, cache)
+        if sums is not None and p.relative_to(d).as_posix() in sums: return d, sums[p.relative_to(d).as_posix()]
+        if d == root: break
+    return None, None
+
+def _member(p, name, cache):
+    """None when p is not an evidence bundle; else 'ok', 'missing' or 'altered' for its member `name`."""
+    if p not in cache: cache[p] = json.loads(p.read_text(encoding='utf-8'))
+    b = cache[p]
+    if not (isinstance(b, dict) and isinstance(b.get('files'), dict)): return None
+    f = b['files'].get(name)
+    if f is None: return 'missing'
+    return 'ok' if hashlib.sha256(f['text'].encode('utf-8')).hexdigest() == f['sha256'] else 'altered'
+
 def check(root):
     root = Path(root); entries = json.loads((root/'docs'/'requirement-ledger.json').read_text())
-    cache, demoted, altered, counted = {}, [], [], {}
+    cache, bundles, demoted, altered, counted = {}, {}, [], [], {}
     for e in entries:
         st = e.get('status')
         if st == 'PASSED':
             for ev in e.get('evidence_ids') or ():
-                p = root/ev.split('#')[0].split(' ')[0]
+                ref = ev.split(' ')[0].split('#'); p = root/ref[0]
                 if not p.is_file(): demoted.append((e['test_id'], f'evidence missing: {ev}')); st = 'UNVERIFIED'; break
-                sums = _sums(p.parent, cache)
-                if sums is not None and p.name in sums and hashlib.sha256(p.read_bytes()).hexdigest() != sums[p.name]:
-                    altered.append((e['test_id'], f'evidence differs from {p.parent.relative_to(root)}/SHA256SUMS: {p.name}')); st = 'UNVERIFIED'; break
+                d, want = _recorded(root, p, cache)
+                if want and hashlib.sha256(p.read_bytes()).hexdigest() != want:
+                    altered.append((e['test_id'], f'evidence differs from {d.relative_to(root)}/SHA256SUMS: {p.relative_to(d).as_posix()}')); st = 'UNVERIFIED'; break
+                m = _member(p, ref[1], bundles) if len(ref) > 1 and p.suffix == '.json' else None
+                if m == 'missing': demoted.append((e['test_id'], f'evidence missing: {ev}')); st = 'UNVERIFIED'; break
+                if m == 'altered': altered.append((e['test_id'], f'bundle member differs from its recorded digest: {ev}')); st = 'UNVERIFIED'; break
             if not e.get('evidence_ids'): demoted.append((e['test_id'], 'PASSED without evidence')); st = 'UNVERIFIED'
         counted[st] = counted.get(st, 0)+1
     open_items = sum(v for k, v in counted.items() if k != 'PASSED')

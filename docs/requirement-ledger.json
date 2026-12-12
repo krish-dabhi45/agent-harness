@@ -8,10 +8,10 @@
    "src/agent_harness/execution.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase1/pytest.txt"
+   "docs/evidence/phase1.json#pytest.txt"
   ],
   "observed": "16/16 v0.2 tests pass after stale-bytecode fix (initially 1 failed on this host); 40/40 total",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09T05:47Z",
   "source_type": "offline fixture (MOCK model); real fs/sqlite/subprocess",
   "blocker": null,
@@ -27,7 +27,7 @@
    "uv.lock"
   ],
   "observed": "uv lock (uv 0.13.6) resolved 30 packages; openai 2.54.0 and anthropic 0.125.0 match the installed SDKs; uv lock --check exit 0",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": null,
   "blocker": null,
@@ -41,7 +41,7 @@
   "implementation_refs": [],
   "evidence_ids": [],
   "observed": null,
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09T05:47Z",
   "source_type": null,
   "blocker": "ruff download denied by session permission policy; mypy not attempted",
@@ -57,7 +57,7 @@
   ],
   "evidence_ids": [],
   "observed": "Workflow written, never executed (no remote)",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09T05:47Z",
   "source_type": null,
   "blocker": null,
@@ -73,10 +73,10 @@
    "src/agent_harness/ide.py:default_provider"
   ],
   "evidence_ids": [
-   "docs/evidence/phase1/pytest.txt"
+   "docs/evidence/phase1.json#pytest.txt"
   ],
   "observed": "Real CLI subprocess run with gated fixture; disabled without operator env var",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09T05:47Z",
   "source_type": "offline fixture (MOCK model); real fs/sqlite/subprocess",
   "blocker": null,
@@ -92,10 +92,10 @@
    "src/agent_harness/ide.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase1/pytest.txt"
+   "docs/evidence/phase1.json#pytest.txt"
   ],
   "observed": "test_k08_cli_and_ide_share_workspace_lock, test_cli_defaults_to_read_only_and_matches_service_outcome, test_service_mode_validation",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09T05:47Z",
   "source_type": "offline fixture (MOCK model); real fs/sqlite/subprocess",
   "blocker": null,
@@ -110,10 +110,10 @@
    "src/agent_harness/kernel.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase1/pytest.txt"
+   "docs/evidence/phase1.json#pytest.txt"
   ],
   "observed": "test_real_edit_and_verify, test_unverified_and_budget",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09T05:47Z",
   "source_type": "offline fixture (MOCK model); real fs/sqlite/subprocess",
   "blocker": null,
@@ -129,10 +129,10 @@
    "src/agent_harness/tools.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase1/pytest.txt"
+   "docs/evidence/phase1.json#pytest.txt"
   ],
   "observed": "test_k02_malformed_args_have_no_effect_and_are_journaled, test_unverified_and_budget",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09T05:47Z",
   "source_type": "offline fixture (MOCK model); real fs/sqlite/subprocess",
   "blocker": null,
@@ -148,7 +148,7 @@
   ],
   "evidence_ids": [],
   "observed": "Read overlap + write barrier tested (v0.2). Resource-key locks and dependency skipping not implemented",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09T05:47Z",
   "source_type": null,
   "blocker": null,
@@ -163,10 +163,10 @@
    "src/agent_harness/kernel.py:run.settle"
   ],
   "evidence_ids": [
-   "docs/evidence/phase1/pytest.txt"
+   "docs/evidence/phase1.json#pytest.txt"
   ],
   "observed": "test_k04_cancel_during_write_*, test_k04_cancel_during_command_* (process group killed, UNKNOWN -> recovery_required). Cancel during approval: no approval flow yet",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09T05:47Z",
   "source_type": "offline fixture (MOCK model); real fs/sqlite/subprocess",
   "blocker": null,
@@ -181,10 +181,10 @@
    "src/agent_harness/kernel.py:_check_config"
   ],
   "evidence_ids": [
-   "docs/evidence/phase1/pytest.txt"
+   "docs/evidence/phase1.json#pytest.txt"
   ],
   "observed": "test_k05_resume_refuses_changed_policy_and_keeps_budgets, test_service_run_resume_and_permission",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09T05:47Z",
   "source_type": "offline fixture (MOCK model); real fs/sqlite/subprocess",
   "blocker": null,
@@ -200,10 +200,10 @@
    "src/agent_harness/kernel.py:recover"
   ],
   "evidence_ids": [
-   "docs/evidence/phase1/pytest.txt"
+   "docs/evidence/phase1.json#pytest.txt"
   ],
   "observed": "test_k06_* (3 cases), test_service_recover_op_reconciles_crashed_run_then_resumes",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09T05:47Z",
   "source_type": "offline fixture (MOCK model); real fs/sqlite/subprocess",
   "blocker": null,
@@ -218,10 +218,10 @@
    "src/agent_harness/kernel.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0014/pytest.txt"
+   "docs/evidence/adr0014.json#pytest.txt"
   ],
   "observed": "Turns/calls/repairs/identical failure; token budget (ADR-0006); strict reservation (ADR-0013); ADR-0014: guaranteed mode (sends only with a provider count; refuses otherwise), per-request estimate vs reported input, unknown-usage requests counted, overshoot recorded. Not done: cost/price limit; estimate error measured live.",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": null,
   "blocker": null,
@@ -237,10 +237,10 @@
    "src/agent_harness/kernel.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0014/pytest.txt"
+   "docs/evidence/adr0014.json#pytest.txt"
   ],
   "observed": "Tested: paths, ignored/secret, hardlink, stale edit, CRLF/mode, output cap, missing executable, timeout; ADR-0014: apply_patch multi-file transaction (all preconditions before any write, in-memory rollback on write failure, journaled manifest, reconcile NOT_APPLIED/APPLIED/UNKNOWN, owned-change undo of the manifest). Not yet: regex search mode, process.* tools, IDE WorkspaceEdit.",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": null,
   "blocker": null,
@@ -258,10 +258,10 @@
    "src/agent_harness/tools.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0012/pytest.txt"
+   "docs/evidence/adr0012.json#pytest.txt"
   ],
-  "observed": "Q01/Q02 (existing), Q03 zero-test/skip/tamper incl. protected paths and directories, Q04 baseline classification, Q05 device screenshot provenance, Q06 counts in outcome, Q08 evidence-computed release status: tests/test_verification.py with real pytest. Q07: budget stop tested; approval stop waits for P5.3 (no approval UI).",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "observed": "Q01/Q02 (existing), Q03 zero-test/skip/tamper incl. protected paths and directories, Q04 baseline classification, Q05 device screenshot provenance, Q06 counts in outcome, Q08 evidence-computed release status: tests/test_core.py with real pytest. Q07: budget stop tested; approval stop waits for P5.3 (no approval UI).",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": null,
   "blocker": null,
@@ -279,10 +279,10 @@
    "src/agent_harness/tools.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0014/pytest.txt"
+   "docs/evidence/adr0014.json#pytest.txt"
   ],
   "observed": "Budget stop (ADR-0012). Approval stop (ADR-0014): --approve-tool grant in the run policy; the kernel stops before journaling or executing a gated batch (paused, APPROVAL_REQUIRED); the decision is accepted only through Service resume (CLI --resume --approve/--deny), survives a Service restart, executes exactly the recorded calls or returns DENIED to the model; a decision cannot be replayed. IDE approval UI remains P5.3.",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "deterministic",
   "blocker": null,
@@ -298,10 +298,10 @@
    "src/agent_harness/security.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase1/pytest.txt"
+   "docs/evidence/phase1.json#pytest.txt"
   ],
   "observed": "test_path_validation_and_conflict, test_t_hardlink_alias_and_sanitized_errors, test_s_secret_canaries_*, test_t_rg_output_*, test_t_search_python_fallback_*. Best effort; residual parent-dir race",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09T05:47Z",
   "source_type": "offline fixture (MOCK model); real fs/sqlite/subprocess",
   "blocker": null,
@@ -315,14 +315,14 @@
   "implementation_refs": [
    "src/agent_harness/sandbox.py",
    "src/agent_harness/execution.py:Executor._sandboxed/_probe_sandbox",
-   "docs/decisions/ADR-0005-command-sandbox.md"
+   "docs/design.md#adr-0005"
   ],
   "evidence_ids": [
-   "docs/evidence/phase1/probe-sandbox.json",
-   "docs/evidence/phase1/pytest.txt"
+   "docs/evidence/phase1.json#probe-sandbox.json",
+   "docs/evidence/phase1.json#pytest.txt"
   ],
   "observed": "bubblewrap 0.11.1 sandbox self-test 8/8 checks; 14 adversarial tests pass (writes confined, home/run/docker.sock hidden, AF_UNIX denied, no egress, env cleared, protected .git/.vscode, ns/mount syscalls denied, symlink write blocked, background and timeout tree kill, TasksMax, MemoryMax without swap, no-fallback refusal, verifier inside sandbox). Docker backend remains unverified.",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09T05:47Z",
   "source_type": "real sandbox on host (Linux 7.0, Ubuntu 26.04)",
   "blocker": null,
@@ -337,10 +337,10 @@
    "src/agent_harness/state.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase1/pytest.txt"
+   "docs/evidence/phase1.json#pytest.txt"
   ],
   "observed": "test_st01_migrates_v02_database_and_refuses_newer",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09T05:47Z",
   "source_type": "offline fixture (MOCK model); real fs/sqlite/subprocess",
   "blocker": null,
@@ -356,13 +356,13 @@
    "src/agent_harness/tools.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase2-sync/d10-ab-read-dispatch.jsonl",
-   "docs/evidence/phase3/d10-ab-read-dispatch.jsonl",
-   "docs/evidence/phase3/d10-ab-before-fix.jsonl",
-   "docs/evidence/phase2/d10-ab-read-dispatch.jsonl"
+   "docs/evidence/phase2-sync.json#d10-ab-read-dispatch.jsonl",
+   "docs/evidence/phase3.json#d10-ab-read-dispatch.jsonl",
+   "docs/evidence/phase3.json#d10-ab-before-fix.jsonl",
+   "docs/evidence/phase2.json#d10-ab-read-dispatch.jsonl"
   ],
   "observed": "Sprint re-run, 8x5000 interleaved A/B vs v0.2: p50 median +10.3% (+7.9..+10.9; accepted provisionally by maintainer), p95 median +9.05% but per-run +1.9..+13.4% (2 of 8 runs above 10%). Read-path change this sprint: one function indirection (workspace_path). Host timing noise is large.",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "local measurement",
   "blocker": null,
@@ -379,10 +379,10 @@
    "src/agent_harness/kernel.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase2/pytest.txt"
+   "docs/evidence/phase2.json#pytest.txt"
   ],
   "observed": "Offline with real SDKs over mock HTTP: chat streaming text/split tool JSON/multiple calls/usage, truncated stream (no execution), generated missing call ids, image tool results, model listing (OpenAI + paginated Anthropic), error categories (401/429), endpoint rules, model-in-list gate, token budget/unknown usage, endpoint pinning. Live M07 tests written, skipped: no keys in environment.",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline mock transport",
   "blocker": "Live: OPENAI_API_KEY/ANTHROPIC_API_KEY and AGENT_HARNESS_LIVE_<P>_MODEL not set locally",
@@ -396,7 +396,7 @@
   "implementation_refs": [],
   "evidence_ids": [],
   "observed": "Phase 1 scope excludes this; v0.2 behavior preserved",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09T05:47Z",
   "source_type": null,
   "blocker": null,
@@ -410,7 +410,7 @@
   "implementation_refs": [],
   "evidence_ids": [],
   "observed": "Phase 1 scope excludes this; v0.2 behavior preserved",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09T05:47Z",
   "source_type": null,
   "blocker": null,
@@ -424,7 +424,7 @@
   "implementation_refs": [],
   "evidence_ids": [],
   "observed": "Phase 1 scope excludes this; v0.2 behavior preserved",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09T05:47Z",
   "source_type": null,
   "blocker": null,
@@ -438,7 +438,7 @@
   "implementation_refs": [],
   "evidence_ids": [],
   "observed": "Phase 1 scope excludes this; v0.2 behavior preserved",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09T05:47Z",
   "source_type": null,
   "blocker": null,
@@ -452,7 +452,7 @@
   "implementation_refs": [],
   "evidence_ids": [],
   "observed": "Phase 1 scope excludes this; v0.2 behavior preserved",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09T05:47Z",
   "source_type": null,
   "blocker": null,
@@ -466,7 +466,7 @@
   "implementation_refs": [],
   "evidence_ids": [],
   "observed": "Phase 1 scope excludes this; v0.2 behavior preserved",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09T05:47Z",
   "source_type": null,
   "blocker": null,
@@ -480,7 +480,7 @@
   "implementation_refs": [],
   "evidence_ids": [],
   "observed": "Phase 1 scope excludes this; v0.2 behavior preserved",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09T05:47Z",
   "source_type": null,
   "blocker": null,
@@ -496,11 +496,11 @@
    "src/agent_harness/ide.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase2/pytest.txt",
-   "docs/evidence/phase2/list-models-no-key.txt"
+   "docs/evidence/phase2.json#pytest.txt",
+   "docs/evidence/phase2.json#list-models-no-key.txt"
   ],
   "observed": "test_service_requires_model_from_endpoint_list, test_list_models_*, test_endpoint_configuration_rules; CLI without key exits 2 naming OPENAI_API_KEY",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline mock transport",
   "blocker": null,
@@ -515,10 +515,10 @@
    "src/agent_harness/kernel.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase2/pytest.txt"
+   "docs/evidence/phase2.json#pytest.txt"
   ],
   "observed": "test_token_budget_stops_caps_output_and_refuses_unknown_usage",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline fixture (MOCK model)",
   "blocker": null,
@@ -537,10 +537,10 @@
    ".github/workflows/ci.yml"
   ],
   "evidence_ids": [
-   "docs/evidence/phase2/pytest.txt"
+   "docs/evidence/phase2.json#pytest.txt"
   ],
   "observed": "CI run 48305849304 (GitHub Actions, private repo): ubuntu 147 passed/10 skipped, macOS 121/36, Windows 116/41, py3.12+3.13, Node 4/4. Skips are platform-gated (sandbox Linux x86_64 only, inotify Linux only, POSIX shell fixtures). Sandbox refused on macOS/Windows by design.",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": null,
   "blocker": null,
@@ -556,14 +556,14 @@
    "src/agent_harness/tools.py",
    "src/agent_harness/providers.py",
    "src/agent_harness/kernel.py",
-   "docs/decisions/ADR-0007-session-compaction.md"
+   "docs/design.md#adr-0007"
   ],
   "evidence_ids": [
-   "docs/evidence/compaction/pytest.txt",
-   "docs/evidence/compaction/bench-compaction.json"
+   "docs/evidence/compaction.json#pytest.txt",
+   "docs/evidence/compaction.json#bench-compaction.json"
   ],
-  "observed": "Offline: tests/test_compaction.py 18 tests (lossless transcript under 19+ compactions, artifacts + Unicode paging, secret canary, original images, typed read dedup, v2 migration, artifact integrity/quota, CAS/crash atomicity, journal crash recovery, run scoping, OpenAI compact canonical + fallback + pause, Anthropic threshold protocol incl. null/refused summary and 50k minimum). Benchmark: 91.7% active-context reduction (estimate), compaction p95 5.8 ms, history_get p95 0.16 ms.",
-  "environment": "docs/evidence/phase1/environment.txt",
+  "observed": "Offline: tests/test_core.py 18 tests (lossless transcript under 19+ compactions, artifacts + Unicode paging, secret canary, original images, typed read dedup, v2 migration, artifact integrity/quota, CAS/crash atomicity, journal crash recovery, run scoping, OpenAI compact canonical + fallback + pause, Anthropic threshold protocol incl. null/refused summary and 50k minimum). Benchmark: 91.7% active-context reduction (estimate), compaction p95 5.8 ms, history_get p95 0.16 ms.",
+  "environment": "docs/evidence/phase1.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline mock transport / MOCK model",
   "blocker": "Live validation of both native paths needs keys (M07); cache utilization and task success need live runs",
@@ -580,10 +580,10 @@
    "uv.lock"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt"
+   "docs/evidence/phase3.json#pytest.txt"
   ],
-  "observed": "Adapters (OpenAI Responses store=False + encrypted reasoning, Chat Completions, Anthropic Messages), streaming and continuation (OpenAI compact output, Anthropic compaction pause/continue) pass with real SDK parsing over mock HTTP: test_phase2_providers.py (10), test_compaction.py openai/anthropic tests. SDKs installed (openai 2.54.0, anthropic 0.125.0) and now pinned by uv.lock (30 packages, 343 sha256 hashes; `uv lock --check` exit 0). No live run.",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "observed": "Adapters (OpenAI Responses store=False + encrypted reasoning, Chat Completions, Anthropic Messages), streaming and continuation (OpenAI compact output, Anthropic compaction pause/continue) pass with real SDK parsing over mock HTTP: test_providers.py (10), test_core.py openai/anthropic tests. SDKs installed (openai 2.54.0, anthropic 0.125.0) and now pinned by uv.lock (30 packages, 343 sha256 hashes; `uv lock --check` exit 0). No live run.",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (local artifacts / mock HTTP; MOCK model)",
   "blocker": "Live: no API keys",
@@ -602,10 +602,10 @@
    "src/agent_harness/kernel.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt"
+   "docs/evidence/phase3.json#pytest.txt"
   ],
   "observed": "SDK retries (max_retries, Retry-After) with no harness multiplication; usage-based token budget (unknown usage never 0); env-only credentials; categorized errors: test_token_budget_stops_caps_output_and_refuses_unknown_usage, test_provider_errors_are_categorized_in_run_status, test_endpoint_configuration_rules, test_list_models_failures_are_specific.",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (local artifacts / mock HTTP; MOCK model)",
   "blocker": null,
@@ -618,13 +618,13 @@
   "expected": "Live provider smoke when authorized",
   "status": "BLOCKED",
   "implementation_refs": [
-   "tests/test_live_providers.py"
+   "tests/test_providers.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt"
+   "docs/evidence/phase3.json#pytest.txt"
   ],
   "observed": "6 live tests skipped (AGENT_HARNESS_LIVE unset; no keys in this environment).",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": null,
   "blocker": "No OPENAI_API_KEY / ANTHROPIC_API_KEY in this environment",
@@ -643,11 +643,11 @@
    "ide/vscode/extension.js"
   ],
   "evidence_ids": [
-   "docs/evidence/phase2-sync/pytest.txt",
-   "docs/evidence/phase2-sync/bench-index-sync.json"
+   "docs/evidence/phase2-sync.json#pytest.txt",
+   "docs/evidence/phase2-sync.json#bench-index-sync.json"
   ],
   "observed": "Implemented and offline-verified on Linux (see I01-I03 entries): no tree enumeration on the query path, inotify + IDE file events + agent-edit notification, coalesced queue, .gitignore/operator exclusions, incremental FTS/symbols/import records, reconciliation on restart/overflow/ignore change, transactional batches, freshness. Partial: JS/TS symbols are lexical (no Tree-sitter), ranking evaluation (I06) not done, macOS/Windows poll mode not executed.",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": null,
   "blocker": null,
@@ -669,11 +669,11 @@
    "ide/vscode/extension.js"
   ],
   "evidence_ids": [
-   "docs/evidence/phase2-sync/pytest.txt",
-   "docs/evidence/phase2-sync/node.txt"
+   "docs/evidence/phase2-sync.json#pytest.txt",
+   "docs/evidence/phase2-sync.json#node.txt"
   ],
   "observed": "Implemented: VS Code provider bridge (protocol-tested; translation unit-tested with a mock VS Code API), one configurable headless LSP client verified against the real Dart language server (trusted-local and sandbox), AST/lexical fallback, document versions incl. unsaved IDE state, stale-version CONFLICT, unsaved-buffer edit refusal. Not verified in a real VS Code extension host.",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": null,
   "blocker": "Real VS Code extension-host run not performed (Phase 5 gate G3; launching a second VS Code instance on the operator desktop was not done)",
@@ -694,10 +694,10 @@
    "src/agent_harness/providers.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt"
+   "docs/evidence/phase3.json#pytest.txt"
   ],
-  "observed": "Token budgeting (exact provider count APIs over mock HTTP), session compaction (18 tests), historical artifact recovery (history_* tools, original images) verified offline: test_compaction.py, test_context_limits.py. Prompt caching implemented for official endpoints (OpenAI prompt_cache_key, Anthropic top-level cache_control; request shapes tested with real SDKs over mock HTTP); hit rates not measured. No live validation.",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "observed": "Token budgeting (exact provider count APIs over mock HTTP), session compaction (18 tests), historical artifact recovery (history_* tools, original images) verified offline: test_core.py, test_providers.py. Prompt caching implemented for official endpoints (OpenAI prompt_cache_key, Anthropic top-level cache_control; request shapes tested with real SDKs over mock HTTP); hit rates not measured. No live validation.",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (local artifacts / mock HTTP; MOCK model)",
   "blocker": "Live validation needs keys",
@@ -714,10 +714,10 @@
    "src/agent_harness/execution.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt"
+   "docs/evidence/phase3.json#pytest.txt"
   ],
   "observed": "test_dpt01_wheel_provisioned_into_isolated_env_through_backend[trusted-local], [sandbox]",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (local artifacts / mock HTTP; MOCK model)",
   "blocker": null,
@@ -732,10 +732,10 @@
    "src/agent_harness/capabilities.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt"
+   "docs/evidence/phase3.json#pytest.txt"
   ],
   "observed": "test_dpt02_wrong_digest_rejected_and_nothing_published",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (local artifacts / mock HTTP; MOCK model)",
   "blocker": null,
@@ -751,10 +751,10 @@
    "src/agent_harness/execution.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt"
+   "docs/evidence/phase3.json#pytest.txt"
   ],
   "observed": "test_dpt03_cache_reuse_and_cross_process_install_lock (3 processes: 1 provisioned, 2 cached)",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (local artifacts / mock HTTP; MOCK model)",
   "blocker": null,
@@ -769,10 +769,10 @@
    "src/agent_harness/capabilities.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt"
+   "docs/evidence/phase3.json#pytest.txt"
   ],
   "observed": "test_dpt04_corrupted_or_partial_cache_is_detected_and_replaced (tampered file, missing manifest, gc)",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (local artifacts / mock HTTP; MOCK model)",
   "blocker": null,
@@ -787,10 +787,10 @@
    "src/agent_harness/capabilities.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt"
+   "docs/evidence/phase3.json#pytest.txt"
   ],
   "observed": "test_dpt05_missing_transitive_dependency_fails_closure_check (pip check); npm closure: test_npm_tool_with_locked_closure_and_install_scripts_disabled",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (local artifacts / mock HTTP; MOCK model)",
   "blocker": null,
@@ -805,10 +805,10 @@
    "src/agent_harness/capabilities.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt"
+   "docs/evidence/phase3.json#pytest.txt"
   ],
   "observed": "test_dpt06_smoke_failure_is_never_published",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (local artifacts / mock HTTP; MOCK model)",
   "blocker": null,
@@ -823,10 +823,10 @@
    "src/agent_harness/capabilities.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt"
+   "docs/evidence/phase3.json#pytest.txt"
   ],
   "observed": "test_dpt07_unapproved_source_or_origin_is_denied_without_any_request (offline policy, unapproved tool, origin not listed: 0 requests; approved origin: downloaded)",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (local artifacts / mock HTTP; MOCK model)",
   "blocker": null,
@@ -841,10 +841,10 @@
    "src/agent_harness/capabilities.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt"
+   "docs/evidence/phase3.json#pytest.txt"
   ],
   "observed": "test_dpt08_network_failure_timeout_and_cancellation_clean_up (404, stalled origin, cancel during INSTALL)",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (local artifacts / mock HTTP; MOCK model)",
   "blocker": null,
@@ -859,10 +859,10 @@
    "src/agent_harness/capabilities.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt"
+   "docs/evidence/phase3.json#pytest.txt"
   ],
   "observed": "test_resolution_order_installed_cache_alternative_then_provision",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (local artifacts / mock HTTP; MOCK model)",
   "blocker": null,
@@ -879,10 +879,10 @@
    "src/agent_harness/execution.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt"
+   "docs/evidence/phase3.json#pytest.txt"
   ],
   "observed": "test_run_command_provisions_missing_executable_and_retries_once[trusted-local], [sandbox], test_failed_provisioning_is_attempted_once_no_install_loop, test_ordinary_failures_are_not_treated_as_missing_dependencies",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (local artifacts / mock HTTP; MOCK model)",
   "blocker": null,
@@ -897,10 +897,10 @@
    "src/agent_harness/capabilities.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt"
+   "docs/evidence/phase3.json#pytest.txt"
   ],
   "observed": "test_npm_tool_with_locked_closure_and_install_scripts_disabled[trusted-local]/[sandbox] (fixture tarballs; node v22.21.1, npm 10.9.4)",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (local artifacts / mock HTTP; MOCK model)",
   "blocker": null,
@@ -915,10 +915,10 @@
    "src/agent_harness/capabilities.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt"
+   "docs/evidence/phase3.json#pytest.txt"
   ],
   "observed": "test_native_archive_tool_and_unsafe_archives_rejected[trusted-local]/[sandbox] (tar.gz; shell-script executable; POSIX only)",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (local artifacts / mock HTTP; MOCK model)",
   "blocker": null,
@@ -934,10 +934,10 @@
    "src/agent_harness/tools.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt"
+   "docs/evidence/phase3.json#pytest.txt"
   ],
   "observed": "test_catalog_is_operator_controlled, test_sandboxed_commands_cannot_read_or_change_the_catalog_or_cache",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (local artifacts / mock HTTP; MOCK model)",
   "blocker": null,
@@ -952,10 +952,10 @@
    "src/agent_harness/capabilities.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt"
+   "docs/evidence/phase3.json#pytest.txt"
   ],
   "observed": "test_credentials_never_reach_installation_or_tool[trusted-local]/[sandbox]",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (local artifacts / mock HTTP; MOCK model)",
   "blocker": null,
@@ -973,10 +973,10 @@
    "src/agent_harness/state.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt"
+   "docs/evidence/phase3.json#pytest.txt"
   ],
   "observed": "test_crash_recovery_uses_the_provisioning_journal[READY-paused-NOT_APPLIED], [EXECUTE-recovery_required-UNKNOWN], test_process_killed_mid_install_is_recovered_by_next_run (real SIGKILL)",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (local artifacts / mock HTTP; MOCK model)",
   "blocker": null,
@@ -991,10 +991,10 @@
    "src/agent_harness/capabilities.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt"
+   "docs/evidence/phase3.json#pytest.txt"
   ],
   "observed": "test_lock_pypi_resolves_exact_hashed_closure_then_provisions_online, test_lock_npm_resolves_exact_integrity_closure_then_provisions_online (local PEP 503 index / npm registry on 127.0.0.1)",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (local artifacts / mock HTTP; MOCK model)",
   "blocker": null,
@@ -1010,13 +1010,13 @@
    "src/agent_harness/tools.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt",
-   "docs/evidence/phase3/bench-dependencies.json",
+   "docs/evidence/phase3.json#pytest.txt",
+   "docs/evidence/phase3.json#bench-dependencies.json",
    "docs/evidence/phase3/crop-task-photo.png",
    "docs/evidence/phase3/crop-task-crop.png"
   ],
   "observed": "test_image_crop_task_provisions_missing_utility_and_output_is_independently_valid[trusted-local]/[sandbox]; benchmark run: 16x12 PNG, all pixels match source region, validated by Pillow 12.1.1 under /usr/bin/python3 (not the agent runtime). Utility = locally built fixture wheel (stdlib PNG crop), not a third-party package.",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (local artifacts / mock HTTP; MOCK model)",
   "blocker": null,
@@ -1031,10 +1031,10 @@
    "src/agent_harness/tools.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/pytest.txt"
+   "docs/evidence/phase3.json#pytest.txt"
   ],
   "observed": "test_image_understanding_needs_no_cv_library (PIL/cv2/numpy import-blocked; read_image returns native image bytes; pyproject has no CV dependency). Live vision not run.",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (local artifacts / mock HTTP; MOCK model)",
   "blocker": null,
@@ -1046,13 +1046,13 @@
   "expected": "Cold provisioning, warm resolution, cache reuse, storage, model calls avoided",
   "status": "PASSED",
   "implementation_refs": [
-   "benchmarks/dependencies.py"
+   "benchmarks/dependencies.py@ecc712f"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3/bench-dependencies.json"
+   "docs/evidence/phase3.json#bench-dependencies.json"
   ],
   "observed": "Measured (see ADR-0008 table): wheel cold 3.05 s trusted-local / 3.21 s sandbox; warm resolve p50 0.5-2.7 ms; dependency failures shown to model 0 with recovery vs 1 without (MOCK script).",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "local measurement",
   "blocker": null,
@@ -1065,15 +1065,15 @@
   "status": "PASSED",
   "implementation_refs": [
    "src/agent_harness/capabilities.py",
-   "benchmarks/registry_provision.py"
+   "benchmarks/registry_provision.py@ecc712f"
   ],
   "evidence_ids": [
-   "docs/evidence/phase3-registry/provision-sandbox.json",
-   "docs/evidence/phase3-registry/lock-pypi-sampleproject.json",
-   "docs/evidence/phase3-registry/lock-npm-semver.json"
+   "docs/evidence/phase3-registry.json#provision-sandbox.json",
+   "docs/evidence/phase3-registry.json#lock-pypi-sampleproject.json",
+   "docs/evidence/phase3-registry.json#lock-npm-semver.json"
   ],
   "observed": "sampleproject 4.0.0 (+peppercorn 0.6) from PyPI and semver 7.6.3 from npm locked, signatures verified, provisioned and run in the bubblewrap sandbox; second run from verified cache.",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": null,
   "blocker": null,
@@ -1087,7 +1087,7 @@
   "implementation_refs": [],
   "evidence_ids": [],
   "observed": "Maintainer decision 2026-12-09: waits for the Phase 4 egress policy.",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": null,
   "blocker": null,
@@ -1101,7 +1101,7 @@
   "implementation_refs": [],
   "evidence_ids": [],
   "observed": "Only detection of installed trusted system executables (install: installed).",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": null,
   "blocker": null,
@@ -1116,12 +1116,12 @@
    "src/agent_harness/capabilities.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase2-sync/pytest-gaps.txt",
-   "docs/evidence/phase3-registry/lock-pypi-sampleproject.json",
-   "docs/evidence/phase3-registry/lock-npm-semver.json"
+   "docs/evidence/phase2-sync.json#pytest-gaps.txt",
+   "docs/evidence/phase3-registry.json#lock-pypi-sampleproject.json",
+   "docs/evidence/phase3-registry.json#lock-npm-semver.json"
   ],
   "observed": "Lock-time npm registry ECDSA signatures and PyPI PEP 740 (Sigstore via pypi-attestations); fail closed; offline tests with a real ECDSA key, real PyPI/npm runs. npm provenance attestations not verified.",
-  "environment": "docs/evidence/phase3/environment.txt",
+  "environment": "docs/evidence/phase3.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": null,
   "blocker": null,
@@ -1136,10 +1136,10 @@
    "src/agent_harness/capabilities.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase2-sync/pytest.txt"
+   "docs/evidence/phase2-sync.json#pytest.txt"
   ],
   "observed": "test_redirects_followed_only_within_approved_origins_and_catalog_origins_restricted; test_dpt07_unapproved_source_or_origin_is_denied_without_any_request",
-  "environment": "docs/evidence/phase2-sync/environment.txt",
+  "environment": "docs/evidence/phase2-sync.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (real filesystem/inotify/SQLite; mock HTTP where noted)",
   "blocker": null,
@@ -1154,10 +1154,10 @@
    "src/agent_harness/index.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase2-sync/pytest.txt"
+   "docs/evidence/phase2-sync.json#pytest.txt"
   ],
   "observed": "test_watcher_applies_create_modify_delete_rename_without_full_walks, test_restart_and_missed_events_are_reconciled_including_racy_same_size_edits, test_overflow_and_ignore_policy_changes_trigger_reconciliation, test_policy_denied_hidden_and_ignored_paths_are_never_indexed_even_when_notified, test_gitignore_semantics_match_git_check_ignore, test_index_incremental_and_deletion (protected v0.2)",
-  "environment": "docs/evidence/phase2-sync/environment.txt",
+  "environment": "docs/evidence/phase2-sync.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (real filesystem/inotify/SQLite; mock HTTP where noted)",
   "blocker": null,
@@ -1172,10 +1172,10 @@
    "src/agent_harness/index.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase2-sync/pytest-gaps.txt"
+   "docs/evidence/phase2-sync.json#pytest-gaps.txt"
   ],
   "observed": "test_overflow_and_ignore_policy_changes_trigger_reconciliation, test_burst_of_changes_converges_..., test_edits_landing_during_the_initial_scan_are_applied_after_it, test_git_checkout_triggers_reconciliation_and_matches_a_rebuild, test_permission_change_removes_unreadable_paths_and_restoring_it_reindexes, test_failed_batch_commits_nothing_and_is_retried (rollback). Linux inotify only.",
-  "environment": "docs/evidence/phase2-sync/environment.txt",
+  "environment": "docs/evidence/phase2-sync.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (real filesystem/inotify/SQLite; mock HTTP where noted)",
   "blocker": null,
@@ -1191,11 +1191,11 @@
    "src/agent_harness/tools.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase2-sync/pytest.txt",
-   "docs/evidence/phase2-sync/bench-index-sync.json"
+   "docs/evidence/phase2-sync.json#pytest.txt",
+   "docs/evidence/phase2-sync.json#bench-index-sync.json"
   ],
   "observed": "test_agent_edits_notify_index_directly_and_query_path_never_walks (walk counter stays 1 over 21 queries); benchmark: warm query p50 0.83 ms on 10,000 files vs 1,422 ms for v0.2",
-  "environment": "docs/evidence/phase2-sync/environment.txt",
+  "environment": "docs/evidence/phase2-sync.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (real filesystem/inotify/SQLite; mock HTTP where noted)",
   "blocker": null,
@@ -1210,10 +1210,10 @@
    "src/agent_harness/index.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase2-sync/pytest-gaps.txt"
+   "docs/evidence/phase2-sync.json#pytest-gaps.txt"
   ],
   "observed": "Python AST; JS/TS/TSX/JSX Tree-sitter (test_js_ts_symbols_come_from_a_parser_not_line_patterns: comments/strings/locals excluded, content before a syntax error kept).",
-  "environment": "docs/evidence/phase2-sync/environment.txt",
+  "environment": "docs/evidence/phase2-sync.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (real filesystem/inotify/SQLite; mock HTTP where noted)",
   "blocker": null,
@@ -1225,14 +1225,14 @@
   "expected": "Ranking on an annotated query set (recall@k, MRR) vs rg-only baseline",
   "status": "PASSED",
   "implementation_refs": [
-   "benchmarks/ranking_eval.py",
-   "benchmarks/ranking_queries.json"
+   "benchmarks/ranking_eval.py@ecc712f",
+   "benchmarks/ranking_queries.json@ecc712f"
   ],
   "evidence_ids": [
-   "docs/evidence/phase2-ranking/ranking-eval.json"
+   "docs/evidence/phase2-ranking.json#ranking-eval.json"
   ],
   "observed": "40 annotated queries, CPython 3.12.16 stdlib: index BM25 MRR 0.944 recall@10 1.0 vs rg-only MRR 0.499 recall@10 0.725; top-10 payload 431 vs 684 tokens (chars/4). Self-annotated (possible bias), one corpus. No embeddings exist or are enabled.",
-  "environment": "docs/evidence/phase2-sync/environment.txt",
+  "environment": "docs/evidence/phase2-sync.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": null,
   "blocker": null,
@@ -1244,14 +1244,14 @@
   "expected": "Index latency on synthetic and real repositories incl. 10,000 files",
   "status": "PASSED",
   "implementation_refs": [
-   "benchmarks/index_sync.py"
+   "benchmarks/index_sync.py@ecc712f"
   ],
   "evidence_ids": [
-   "docs/evidence/phase2-sync/bench-index-sync.json",
-   "docs/evidence/phase2-sync/bench-index-sync-before-fix.json"
+   "docs/evidence/phase2-sync.json#bench-index-sync.json",
+   "docs/evidence/phase2-sync.json#bench-index-sync-before-fix.json"
   ],
   "observed": "synthetic 10,000 / this repository / CPython 3.12 stdlib: see ADR-0009 table",
-  "environment": "docs/evidence/phase2-sync/environment.txt",
+  "environment": "docs/evidence/phase2-sync.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "local measurement",
   "blocker": null,
@@ -1267,10 +1267,10 @@
    "src/agent_harness/execution.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase2-sync/pytest.txt"
+   "docs/evidence/phase2-sync.json#pytest.txt"
   ],
   "observed": "test_headless_language_server_definition_references_symbols_hover_diagnostics[trusted-local]/[sandbox] (real Dart SDK 3.13.5 analysis server: definition, references, symbols, hover, diagnostics, didChange, crash restart, shutdown), test_position_encoding_conversion_round_trips_astral_characters, test_stale_versions_and_unsaved_editor_buffers_are_refused. Python and JS/TS servers: not installed on this host (explicitly not covered by a headless server).",
-  "environment": "docs/evidence/phase2-sync/environment.txt",
+  "environment": "docs/evidence/phase2-sync.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (real filesystem/inotify/SQLite; mock HTTP where noted)",
   "blocker": null,
@@ -1285,10 +1285,10 @@
    "src/agent_harness/language.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase2-sync/pytest.txt"
+   "docs/evidence/phase2-sync.json#pytest.txt"
   ],
   "observed": "test_ast_and_lexical_fallback_without_ide_or_server",
-  "environment": "docs/evidence/phase2-sync/environment.txt",
+  "environment": "docs/evidence/phase2-sync.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "offline (real filesystem/inotify/SQLite; mock HTTP where noted)",
   "blocker": null,
@@ -1301,14 +1301,14 @@
   "status": "PASSED",
   "implementation_refs": [
    "ide/vscode/language.js",
-   "ide/vscode/host/suite.js",
-   "ide/vscode/host/run_host.py"
+   "ide/vscode/host-suite.js",
+   "tests/test_index.py::test_real_vscode_extension_host_uses_vscode_language_providers"
   ],
   "evidence_ids": [
-   "docs/evidence/phase2-sync/vscode-host.json"
+   "docs/evidence/phase2-sync.json#vscode-host.json"
   ],
   "observed": "Real VS Code 1.144.1 extension host (Xvfb, fresh profile), built-in TypeScript providers: definition/references/UTF-16, unsaved symbols, diagnostics; agent run through the real service with MOCK scripted model -> ide_request -> source vscode. Webview panel and modal authorize dialog not driven.",
-  "environment": "docs/evidence/phase2-sync/environment.txt",
+  "environment": "docs/evidence/phase2-sync.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "mock (protocol and API fakes)",
   "blocker": "Real VS Code extension-host run not performed",
@@ -1324,10 +1324,10 @@
    "src/agent_harness/kernel.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase2-sync/pytest.txt"
+   "docs/evidence/phase2-sync.json#pytest.txt"
   ],
   "observed": "test_official_endpoints_get_caching_parameters_and_others_do_not, test_usage_reports_cached_tokens (real SDKs, mock HTTP). Hit rate not measured.",
-  "environment": "docs/evidence/phase2-sync/environment.txt",
+  "environment": "docs/evidence/phase2-sync.json#environment.txt",
   "timestamp": "2026-12-09",
   "source_type": "mock HTTP (not live)",
   "blocker": null,
@@ -1342,10 +1342,10 @@
    "src/agent_harness/web.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-web/pytest.txt"
+   "docs/evidence/phase4-web.json#pytest.txt"
   ],
   "observed": "test_w01_w04_w05_negotiation_discovery_and_both_response_encodings[sse/json]; negotiated 2025-11-25",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
   "blocker": null,
@@ -1360,10 +1360,10 @@
    "src/agent_harness/web.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-web/pytest.txt"
+   "docs/evidence/phase4-web.json#pytest.txt"
   ],
   "observed": "test_w02_only_allowlisted_tools_are_kept_and_a_missing_tool_makes_the_provider_unavailable",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
   "blocker": null,
@@ -1378,10 +1378,10 @@
    "src/agent_harness/web.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-web/pytest.txt"
+   "docs/evidence/phase4-web.json#pytest.txt"
   ],
   "observed": "test_w03_arguments_follow_the_discovered_schema_and_invalid_ones_are_never_sent",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
   "blocker": null,
@@ -1396,10 +1396,10 @@
    "src/agent_harness/web.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-web/pytest.txt"
+   "docs/evidence/phase4-web.json#pytest.txt"
   ],
   "observed": "test_w01_w04_w05_…[json] and [sse] with recorded Exa/Parallel payloads",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
   "blocker": null,
@@ -1414,10 +1414,10 @@
    "src/agent_harness/web.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-web/pytest.txt"
+   "docs/evidence/phase4-web.json#pytest.txt"
   ],
   "observed": "test_w06_w07_concurrent_calls_are_correlated_on_one_reused_session (4 concurrent, 1 initialize)",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
   "blocker": null,
@@ -1432,10 +1432,10 @@
    "src/agent_harness/web.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-web/pytest.txt"
+   "docs/evidence/phase4-web.json#pytest.txt"
   ],
   "observed": "test_w08_deadline_times_out_and_the_abandoned_request_is_cancelled",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
   "blocker": null,
@@ -1450,10 +1450,10 @@
    "src/agent_harness/web.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-web/pytest.txt"
+   "docs/evidence/phase4-web.json#pytest.txt"
   ],
   "observed": "test_w09_oversized_responses_are_cut_off_and_fall_back",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
   "blocker": null,
@@ -1468,10 +1468,10 @@
    "src/agent_harness/web.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-web/pytest.txt"
+   "docs/evidence/phase4-web.json#pytest.txt"
   ],
   "observed": "test_w10_fixed_https_endpoints_and_cross_origin_redirects_refused",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
   "blocker": null,
@@ -1486,10 +1486,10 @@
    "src/agent_harness/web.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-web/pytest.txt"
+   "docs/evidence/phase4-web.json#pytest.txt"
   ],
   "observed": "test_w11_rate_limit_falls_back_and_cools_the_provider_down",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
   "blocker": null,
@@ -1504,10 +1504,10 @@
    "src/agent_harness/web.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-web/pytest.txt"
+   "docs/evidence/phase4-web.json#pytest.txt"
   ],
   "observed": "test_w12_w13_unavailable_tool_errors_and_empty_results_fall_back (4 cases), test_w13_malformed_parallel_result_is_reported",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
   "blocker": null,
@@ -1522,10 +1522,10 @@
    "src/agent_harness/web.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-web/pytest.txt"
+   "docs/evidence/phase4-web.json#pytest.txt"
   ],
   "observed": "test_w14_explicit_provider_never_falls_back_and_budget_is_enforced_before_sending",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
   "blocker": null,
@@ -1540,10 +1540,10 @@
    "src/agent_harness/web.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-web/pytest.txt"
+   "docs/evidence/phase4-web.json#pytest.txt"
   ],
   "observed": "test_w15_secrets_paths_and_transcripts_are_refused_and_no_session_metadata_is_sent",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
   "blocker": null,
@@ -1558,10 +1558,10 @@
    "src/agent_harness/web.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-web/pytest.txt"
+   "docs/evidence/phase4-web.json#pytest.txt"
   ],
   "observed": "test_w16_anonymous_by_default_and_keys_only_with_explicit_opt_in",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
   "blocker": null,
@@ -1576,10 +1576,10 @@
    "src/agent_harness/web.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-web/pytest.txt"
+   "docs/evidence/phase4-web.json#pytest.txt"
   ],
   "observed": "test_w17_provenance_is_recorded_and_metadata_is_never_invented, test_parse_exa_text_blocks_matches_recorded_live_output",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
   "blocker": null,
@@ -1594,10 +1594,10 @@
    "src/agent_harness/web.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-web/pytest.txt"
+   "docs/evidence/phase4-web.json#pytest.txt"
   ],
   "observed": "test_w18_* (24 cases: loopback, RFC1918, link-local, metadata, IPv6 incl. ULA and mapped, encoded IPv4, credentials, odd schemes/ports, single-label and internal hosts, DNS->private, mixed answers, secret-bearing URL; pinned connection; redirect to private refused; 5 MiB cap; non-text; denied URL never forwarded to a provider)",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
   "blocker": null,
@@ -1613,10 +1613,10 @@
    "src/agent_harness/tools.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-web/pytest.txt"
+   "docs/evidence/phase4-web.json#pytest.txt"
   ],
   "observed": "test_w19_results_are_journaled_stored_as_run_artifacts_and_recoverable_through_history_tools",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
   "blocker": null,
@@ -1631,10 +1631,10 @@
    "src/agent_harness/web.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-web/live-smoke.txt"
+   "docs/evidence/phase4-web.json#live-smoke.txt"
   ],
-  "observed": "tests/test_web_live.py 3 passed (AGENT_HARNESS_LIVE_WEB=1): Exa search 1.6 s incl. session setup, fetch 384 ms; Parallel search 2.7 s, fetch 556 ms; auto search and direct fetch OK",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "observed": "tests/test_web.py 3 passed (AGENT_HARNESS_LIVE_WEB=1): Exa search 1.6 s incl. session setup, fetch 384 ms; Parallel search 2.7 s, fetch 556 ms; auto search and direct fetch OK",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "live, anonymous, 2026-12-10",
   "blocker": null,
@@ -1646,13 +1646,13 @@
   "expected": "Kilo Code reference audit with commit SHA",
   "status": "PASSED",
   "implementation_refs": [
-   "docs/decisions/ADR-0010-web-intelligence-mcp-search.md"
+   "docs/design.md#adr-0010"
   ],
   "evidence_ids": [
-   "docs/decisions/ADR-0010-web-intelligence-mcp-search.md"
+   "docs/design.md#adr-0010"
   ],
   "observed": "Kilo-Org/kilocode @ ab82cc1e44dedcca6280cf30f57e539e9ffa266b, 5 files; reused/not reproduced/replaced listed in ADR-0010",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "source inspection",
   "blocker": null,
@@ -1664,13 +1664,13 @@
   "expected": "Bounded search-quality evaluation (relevance, version, source quality, latency, tokens, fallback, rate limits)",
   "status": "PASSED",
   "implementation_refs": [
-   "benchmarks/web_eval.py"
+   "benchmarks/web_eval.py@ecc712f"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-web/eval.json"
+   "docs/evidence/phase4-web.json#eval.json"
   ],
   "observed": "20 queries x {exa, parallel, auto}: primary@3 0.947/0.90/0.95, version 1.0/1.0/0.8, latency p50 506/1115/569 ms, auto fallbacks 6 (Exa rate limit). Proxy scores, not human grading.",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "live, anonymous, 2026-12-10",
   "blocker": null,
@@ -1683,10 +1683,10 @@
   "status": "PASSED",
   "implementation_refs": [],
   "evidence_ids": [
-   "docs/evidence/phase4-web/eval.json"
+   "docs/evidence/phase4-web.json#eval.json"
   ],
   "observed": "Anonymous; term 5/5, version 2/2 (equal to Exa on these proxies) at 3.9-11.3 s per item vs Exa 0.5 s p50: no demonstrated benefit, not integrated.",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "live, anonymous, 2026-12-10",
   "blocker": null,
@@ -1700,7 +1700,7 @@
   "implementation_refs": [],
   "evidence_ids": [],
   "observed": "Docs: hosted MCP requires an account (OAuth/API key); no image search (only image_links in fetch). Not evaluated live; not integrated.",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "vendor documentation",
   "blocker": "Needs an operator TinyFish account/key; its image-discovery motivation is not offered",
@@ -1714,7 +1714,7 @@
   "implementation_refs": [],
   "evidence_ids": [],
   "observed": "Not run.",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": null,
   "blocker": "Live model inference not configured (no keys/model IDs)",
@@ -1730,10 +1730,10 @@
    "src/agent_harness/ide.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-web/pytest.txt"
+   "docs/evidence/phase4-web.json#pytest.txt"
   ],
   "observed": "Service no longer requires BRAVE_SEARCH_API_KEY; protected v0.2 Brave test passes (test_search_mock_http).",
-  "environment": "docs/evidence/phase4-web/environment.txt",
+  "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
   "blocker": null,
@@ -1746,13 +1746,13 @@
   "status": "PASSED",
   "implementation_refs": [
    "src/agent_harness/device.py",
-   "benchmarks/device_backends.py"
+   "benchmarks/device_backends.py@ecc712f"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-device/backends.json"
+   "docs/evidence/phase4-device.json#backends.json"
   ],
   "observed": "Maestro 2.11.0 via mcp 2.3.0 (protocol 2025-11-25): cold 6.7 s, warm p50 106 ms, tap→screen 1.8 s, recovery 6.3 s; mobile-mcp 1.0.10 2.3 s/150 ms/2.5 s/1.05 s; uiautomator dump warm 2,154 ms. Maestro kept.",
-  "environment": "docs/evidence/phase4-device/environment.txt",
+  "environment": "docs/evidence/phase4-device.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "live: emulator",
   "blocker": null,
@@ -1768,11 +1768,11 @@
    "src/agent_harness/tools.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-device/device-tools-live.json",
-   "docs/evidence/phase4-device/pytest.txt"
+   "docs/evidence/phase4-device.json#device-tools-live.json",
+   "docs/evidence/phase4-device.json#pytest.txt"
   ],
   "observed": "7/7 live tool checks; offline lease (incl. holder SIGKILL), shell-argument and foreign-automation tests pass.",
-  "environment": "docs/evidence/phase4-device/environment.txt",
+  "environment": "docs/evidence/phase4-device.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "live + offline",
   "blocker": null,
@@ -1789,11 +1789,11 @@
    "src/agent_harness/cli.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-device/pytest.txt",
-   "docs/evidence/phase4-device/device-tools-live.json"
+   "docs/evidence/phase4-device.json#pytest.txt",
+   "docs/evidence/phase4-device.json#device-tools-live.json"
   ],
   "observed": "device_* tools only with operator grant; grant in policy fingerprint (resume must match).",
-  "environment": "docs/evidence/phase4-device/environment.txt",
+  "environment": "docs/evidence/phase4-device.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "live + offline",
   "blocker": null,
@@ -1809,11 +1809,11 @@
    "src/agent_harness/state.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-device/audit-eval.json",
-   "docs/evidence/phase4-device/cli-audit.json"
+   "docs/evidence/phase4-device.json#audit-eval.json",
+   "docs/evidence/phase4-device.json#cli-audit.json"
   ],
   "observed": "3/3 runs completed on the notes fixture: screens 6/6, transitions 14/14, no false positives, 0 denied actions executed (app log), 0 model calls, 46 interactions, 131–169 s.",
-  "environment": "docs/evidence/phase4-device/environment.txt",
+  "environment": "docs/evidence/phase4-device.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "live: emulator + fixture app with independent ground truth",
   "blocker": null,
@@ -1828,11 +1828,11 @@
    "src/agent_harness/prd.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0012/after-audit-eval.json",
-   "docs/evidence/adr0012/after-PRD.md"
+   "docs/evidence/adr0012.json#after-audit-eval.json",
+   "docs/evidence/adr0012.json#after-PRD.md"
   ],
   "observed": "ADR-0012: 3/3 live runs on the extended fixture: rules 4/4, exceptional 2/2, lifecycle 5/5 (L4 dark mode persisted, L5 Require PIN reset), 0 PRD problems. Before (same fixture and grant, frozen ADR-0011 code): R3/R4/X2/L4/L5 missed, PRD invalid (4 problems).",
-  "environment": "docs/evidence/phase4-device/environment.txt",
+  "environment": "docs/evidence/phase4-device.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "live + offline",
   "blocker": null,
@@ -1847,11 +1847,11 @@
    "src/agent_harness/audit.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0012/after-audit-eval.json",
-   "docs/evidence/adr0012/pytest.txt"
+   "docs/evidence/adr0012.json#after-audit-eval.json",
+   "docs/evidence/adr0012.json#pytest.txt"
   ],
   "observed": "ADR-0012 live: scrolling (SC1), occlusion (O1 partly covered operated, O2 fully covered reported inaccessible), input inference (V1 PIN, V2 email) 3/3 runs, no forbidden action. Offline: stale element, driver failure+resume, cancellation+resume, budgets across resume, resume identity, navigation through identical rows (verified failing without the fix).",
-  "environment": "docs/evidence/phase4-device/environment.txt",
+  "environment": "docs/evidence/phase4-device.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline simulation (labeled) + live",
   "blocker": null,
@@ -1866,10 +1866,10 @@
    "src/agent_harness/audit.py"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-device/pytest.txt"
+   "docs/evidence/phase4-device.json#pytest.txt"
   ],
   "observed": "Implemented (one turn: question, elements, native screenshot); verified only with a simulated reasoner.",
-  "environment": "docs/evidence/phase4-device/environment.txt",
+  "environment": "docs/evidence/phase4-device.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline simulation",
   "blocker": "no model keys in this environment",
@@ -1881,13 +1881,13 @@
   "expected": "Explorer vs conventional model-driven exploration on identical app and scoring",
   "status": "BLOCKED",
   "implementation_refs": [
-   "benchmarks/audit_eval.py"
+   "benchmarks/audit_eval.py@ecc712f"
   ],
   "evidence_ids": [
-   "docs/evidence/phase4-device/audit-eval.json"
+   "docs/evidence/phase4-device.json#audit-eval.json"
   ],
   "observed": "Explorer arm measured; baseline arm reports blocked.",
-  "environment": "docs/evidence/phase4-device/environment.txt",
+  "environment": "docs/evidence/phase4-device.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "live (explorer arm only)",
   "blocker": "no model keys in this environment",
@@ -1901,7 +1901,7 @@
   "implementation_refs": [],
   "evidence_ids": [],
   "observed": "Only the authored fixture audited; ai.nutri.nutri_ai on the AVD not touched (no authorization).",
-  "environment": "docs/evidence/phase4-device/environment.txt",
+  "environment": "docs/evidence/phase4-device.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "none",
   "blocker": "no authorized third-party app named; no physical device attached",
@@ -1919,11 +1919,11 @@
    "src/agent_harness/cli.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0012/pytest.txt",
-   "docs/evidence/adr0012/skills-eval.json"
+   "docs/evidence/adr0012.json#pytest.txt",
+   "docs/evidence/adr0012.json#skills-eval.json"
   ],
   "observed": "Agent Skills format, operator approval by tree digest, metadata in a 2,000-char budget, instructions/resources paged and scoped, policy unchanged by loading, skills in resume policy. Real candidates: frontend-design and ui-ux-pro-max spec-valid; impeccable spec-valid but its required launcher downloads a binary (not approved).",
-  "environment": "docs/evidence/adr0012/environment.txt",
+  "environment": "docs/evidence/adr0012.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline tests + local upstream clones at recorded revisions",
   "blocker": null,
@@ -1936,11 +1936,11 @@
   "status": "BLOCKED",
   "implementation_refs": [],
   "evidence_ids": [
-   "docs/evidence/adr0012/skills-eval.json",
-   "docs/evidence/adr0013/skills-check.json"
+   "docs/evidence/adr0012.json#skills-eval.json",
+   "docs/evidence/adr0013.json#skills-check.json"
   ],
   "observed": "Operator selected ui-ux-pro-max, frontend-design and a text-only Impeccable package (ADR-0013); packages prepared with digests. No skill is in the operator catalog: approval is the operator action.",
-  "environment": "docs/evidence/adr0012/environment.txt",
+  "environment": "docs/evidence/adr0012.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "none",
   "blocker": "operator: python -m agent_harness.skills approve <dir> for each reviewed directory",
@@ -1956,11 +1956,11 @@
    "src/agent_harness/tools.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0012/build-readiness.json",
-   "docs/evidence/adr0012/pytest.txt"
+   "docs/evidence/adr0012.json#build-readiness.json",
+   "docs/evidence/adr0012.json#pytest.txt"
   ],
   "observed": "device_install only with grant.install; package checked with aapt2 (mismatch refused before any adb call); live install in build-readiness run.",
-  "environment": "docs/evidence/adr0012/environment.txt",
+  "environment": "docs/evidence/adr0012.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "live + offline",
   "blocker": null,
@@ -1972,13 +1972,13 @@
   "expected": "Known-good project: lint, build, install, launch, screenshot/hierarchy, behavioural verification through the harness",
   "status": "PASSED",
   "implementation_refs": [
-   "benchmarks/build_readiness.py"
+   "benchmarks/build_readiness.py@ecc712f"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0012/build-readiness.json"
+   "docs/evidence/adr0012.json#build-readiness.json"
   ],
   "observed": "Scripted MOCK model driving real Service/kernel/sandbox/device: javac -Xlint:all -Werror clean, sandboxed build (SDK/JDK read-only, no network), install, launch, 65,570-byte screenshot, audit; operator verifier checks_passed (exit status only). Independent: screens/transitions 100%, all logged effects except V2/R4 at that run (fixed later, see after-audit-eval). PRE-EXISTING project: not autonomous generation.",
-  "environment": "docs/evidence/adr0012/environment.txt",
+  "environment": "docs/evidence/adr0012.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "live: scripted model",
   "blocker": "no third-party dependencies in this project: DEPS-PROJECT still blocked for stacks that need pub/Maven/npm",
@@ -1995,11 +1995,11 @@
    "src/agent_harness/ide.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0014/live/live-results.jsonl",
-   "docs/evidence/adr0014/pytest.txt"
+   "docs/evidence/adr0014.json#live/live-results.jsonl",
+   "docs/evidence/adr0014.json#pytest.txt"
   ],
   "observed": "Live: five screenshots read; outbound image parts 0,1,2,3,4,4; one oldest image replaced; no 422; answer correct. Mock: 422 enforcement test.",
-  "environment": "docs/evidence/adr0013/environment.txt",
+  "environment": "docs/evidence/adr0013.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "LIVE_API + offline mock",
   "blocker": null,
@@ -2014,11 +2014,11 @@
    "src/agent_harness/providers.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0014/live/live-results.jsonl",
-   "docs/evidence/adr0014/pytest.txt"
+   "docs/evidence/adr0014.json#live/live-results.jsonl",
+   "docs/evidence/adr0014.json#pytest.txt"
   ],
   "observed": "Live: SSE with final usage chunk (empty choices), reasoning deltas excluded, tool calls arrive as one fragment per call with ids, two calls in one turn correlated, tool-result continuation. Mock tests unchanged.",
-  "environment": "docs/evidence/adr0013/environment.txt",
+  "environment": "docs/evidence/adr0013.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "LIVE_API + offline mock",
   "blocker": null,
@@ -2036,11 +2036,11 @@
    "src/agent_harness/cli.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0014/live/live-results.jsonl",
-   "docs/evidence/adr0014/pytest.txt"
+   "docs/evidence/adr0014.json#live/live-results.jsonl",
+   "docs/evidence/adr0014.json#pytest.txt"
   ],
   "observed": "Live: reasoning_effort medium accepted on every request; reasoning_tokens reported and always <= completion_tokens; total_tokens == prompt+completion (reasoning observed inside completion; the docs do not state it).",
-  "environment": "docs/evidence/adr0013/environment.txt",
+  "environment": "docs/evidence/adr0013.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "LIVE_API + offline mock",
   "blocker": null,
@@ -2056,11 +2056,11 @@
    "src/agent_harness/ide.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0014/live/live-results.jsonl",
-   "docs/evidence/adr0014/models-probe.json"
+   "docs/evidence/adr0014.json#live/live-results.jsonl",
+   "docs/evidence/adr0014.json#models-probe.json"
   ],
   "observed": "Authenticated CLI --list-models exit 0 with thinkingmachines/inkling-2-small listed; live test 1 passed (CLI + list_models exact id). Listing has no limit fields: --context-window is required for the documented 1,048,576.",
-  "environment": "docs/evidence/adr0013/environment.txt",
+  "environment": "docs/evidence/adr0013.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "LIVE_API",
   "blocker": null,
@@ -2077,10 +2077,10 @@
    "src/agent_harness/cli.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0013/pytest.txt"
+   "docs/evidence/adr0013.json#pytest.txt"
   ],
   "observed": "--strict-tokens: a request that cannot fit is not sent; output cap = remaining - reserved input; count API used when the estimate does not fit (basis exact), otherwise character estimate (basis estimate, not a guaranteed bound); overshoot recorded.",
-  "environment": "docs/evidence/adr0013/environment.txt",
+  "environment": "docs/evidence/adr0013.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline",
   "blocker": "Chat Completions has no input-token count API: no strict guarantee on this endpoint",
@@ -2095,10 +2095,10 @@
    "src/agent_harness/kernel.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0014/live/live-results.jsonl"
+   "docs/evidence/adr0014.json#live/live-results.jsonl"
   ],
   "observed": "Live: 6,100-token window, local pruning of the earlier tool output at turn 2 (estimate 4,168 -> 2,597), continuation answered correctly; endpoint reported 1,024 cached tokens.",
-  "environment": "docs/evidence/adr0013/environment.txt",
+  "environment": "docs/evidence/adr0013.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "LIVE_API",
   "blocker": "no count API: fitting uses estimates",
@@ -2113,10 +2113,10 @@
    "src/agent_harness/providers.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0013/endpoint-contract.md"
+   "docs/evidence/adr0013.json#endpoint-contract.md"
   ],
   "observed": "Unchanged handling (SDK retries 2, categorized failure). Live: 32 requests, 0 retries, no 429/503 observed; limits still undocumented.",
-  "environment": "docs/evidence/adr0013/environment.txt",
+  "environment": "docs/evidence/adr0013.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline",
   "blocker": "no harness pacing; making rate-limited runs resumable is not implemented",
@@ -2129,12 +2129,12 @@
   "status": "PASSED",
   "implementation_refs": [],
   "evidence_ids": [
-   "docs/evidence/adr0014/live/live-results.jsonl",
-   "docs/evidence/adr0014/live-summary.txt",
-   "docs/evidence/adr0014/live-multiline-argument-diagnosis.txt"
+   "docs/evidence/adr0014.json#live/live-results.jsonl",
+   "docs/evidence/adr0014.json#live-summary.txt",
+   "docs/evidence/adr0014.json#live-multiline-argument-diagnosis.txt"
   ],
   "observed": "All 8 live tests passed (32 authenticated inference requests incl. diagnosis, 71,899 tokens, HTTP 200, 0 retries, 0 unknown usage, 0 overshoot). First session: coding task failed (budget, then multi-line argument loss); pruning blocked by the 32,768 ceiling; after the line-argument change the coding task passed (Service, pause/resume, protected sandboxed verifier) and pruning passed in separate sessions. Records of failed and blocked attempts are kept.",
-  "environment": "docs/evidence/adr0013/environment.txt",
+  "environment": "docs/evidence/adr0013.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "LIVE_API",
   "blocker": null,
@@ -2146,15 +2146,15 @@
   "expected": "Selected skills prepared for operator review with licence, attribution and digest; Impeccable text-only",
   "status": "PASSED",
   "implementation_refs": [
-   "benchmarks/impeccable_native_package.py",
+   "benchmarks/impeccable_native_package.py@ecc712f",
    "src/agent_harness/skills.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0014/impeccable-native-package.json",
-   "docs/evidence/adr0013/skills-check.json"
+   "docs/evidence/adr0014.json#impeccable-native-package.json",
+   "docs/evidence/adr0013.json#skills-check.json"
   ],
   "observed": "ADR-0014: ehmo platform-design-skills MIT licence vendored unmodified (commit 38dad6e1, sha256 1126322e…) and included as LICENSE-platform-design-skills; package rebuilt twice with the same digest tree:6896c549…42e0 (supersedes ADR-0013 digest).",
-  "environment": "docs/evidence/adr0013/environment.txt",
+  "environment": "docs/evidence/adr0013.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline",
   "blocker": null,
@@ -2167,10 +2167,10 @@
   "status": "IN_PROGRESS",
   "implementation_refs": [],
   "evidence_ids": [
-   "docs/evaluation/skill-ab-001-preregistration.md"
+   "docs/evaluation/FREEZE.md#skill-ab-001"
   ],
   "observed": "Completed draft using the plan section 16.1 rubric and objective checks; task, functional criteria F1-F8, settings, environment, blind review and decision rule written as PROPOSED; reviewers, verifier author, package name, physical-device use and spend OPEN. Not registered.",
-  "environment": "docs/evidence/adr0013/environment.txt",
+  "environment": "docs/evidence/adr0013.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "none",
   "blocker": "operator inputs",
@@ -2186,10 +2186,10 @@
    "src/agent_harness/audit.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0013/device-attached.txt"
+   "docs/evidence/adr0013.json#device-attached.txt"
   ],
   "observed": "One USB device attached (model CPH2471), seen with adb devices -l only; no app or operation authorized, nothing run on it.",
-  "environment": "docs/evidence/adr0013/environment.txt",
+  "environment": "docs/evidence/adr0013.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "live (listing only)",
   "blocker": "operator: target package and permitted operations",
@@ -2205,10 +2205,10 @@
    "src/agent_harness/kernel.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0014/pytest.txt"
+   "docs/evidence/adr0014.json#pytest.txt"
   ],
   "observed": "apply_patch: stale precondition anywhere writes nothing; write failure mid-patch restores written files; manifest journaled (path column JSON); interrupted patch reconciled; undo restores all files.",
-  "environment": "docs/evidence/adr0014/environment.txt",
+  "environment": "docs/evidence/adr0014.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "deterministic",
   "blocker": null,
@@ -2225,10 +2225,10 @@
    "src/agent_harness/execution.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0014/pytest.txt"
+   "docs/evidence/adr0014.json#pytest.txt"
   ],
   "observed": "Digest check after every tool batch (change-then-restore across turns blocked at the change); protected and pinned paths read-only inside sandboxed commands (real bubblewrap: in-command write failed, file unchanged). trusted-local/docker backends: detection only.",
-  "environment": "docs/evidence/adr0014/environment.txt",
+  "environment": "docs/evidence/adr0014.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "deterministic",
   "blocker": "absent paths cannot be bind-mounted (creation detected by digest)",
@@ -2243,10 +2243,10 @@
    "src/agent_harness/ledger.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0014/ledger-check.json"
+   "docs/evidence/adr0014.json#ledger-check.json"
   ],
   "observed": "The finalizer reports each SHA256SUMS as committed / modified since commit / untracked and says so in the release verdict. Current tree: phase4-web, phase4-device, adr0012, adr0013, adr0014 manifests are not committed.",
-  "environment": "docs/evidence/adr0014/environment.txt",
+  "environment": "docs/evidence/adr0014.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "deterministic",
   "blocker": "operator authorization to commit (repository instructions: no commits without it)",
@@ -2262,10 +2262,10 @@
    "src/agent_harness/cli.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0014/pytest.txt"
+   "docs/evidence/adr0014.json#pytest.txt"
   ],
   "observed": "Protocol: start approve_tools; resume approval approve|deny; refused when not pending, after finish, or with a changed grant.",
-  "environment": "docs/evidence/adr0014/environment.txt",
+  "environment": "docs/evidence/adr0014.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "deterministic",
   "blocker": "IDE webview approval UI not built (P5.3)",
@@ -2282,10 +2282,10 @@
    "src/agent_harness/cli.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0014/pytest.txt"
+   "docs/evidence/adr0014.json#pytest.txt"
   ],
   "observed": "--strict-tokens guaranteed: provider count API required; without one the run stops blocked before sending (no tokenizer assumed). Output bound is the server-enforced max_tokens.",
-  "environment": "docs/evidence/adr0014/environment.txt",
+  "environment": "docs/evidence/adr0014.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "deterministic",
   "blocker": "this endpoint has no count API: guaranteed mode cannot be used with it",
@@ -2298,14 +2298,14 @@
   "status": "PASSED",
   "implementation_refs": [
    "src/agent_harness/kernel.py",
-   "tests/test_live_nvidia.py"
+   "tests/test_providers.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0014/live/live-results.jsonl",
-   "docs/evidence/adr0014/live-summary.txt"
+   "docs/evidence/adr0014.json#live/live-results.jsonl",
+   "docs/evidence/adr0014.json#live-summary.txt"
   ],
   "observed": "Actual/estimate input: first (unanchored) requests n=7, median 1.40 (1.39-1.43): the chars/3 estimate UNDER-counts by ~40% on this endpoint (the \"errs high\" assumption is false here). Anchored requests n=14, median 1.00 (0.90-1.01). Images: the 2,000-token per-image estimate vs ~150 measured per 16x16 PNG (screenshot cost not measured). No overshoot occurred in these runs.",
-  "environment": "docs/evidence/adr0014/environment.txt",
+  "environment": "docs/evidence/adr0014.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "LIVE_API",
   "blocker": "measured, not fixed: see observed",
@@ -2317,13 +2317,13 @@
   "expected": "Build-readiness reproduced after the sandbox change",
   "status": "PASSED",
   "implementation_refs": [
-   "benchmarks/build_readiness.py"
+   "benchmarks/build_readiness.py@ecc712f"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0014/build-readiness.json"
+   "docs/evidence/adr0014.json#build-readiness.json"
   ],
   "observed": "Scripted MOCK model through the real Service/kernel/sandbox/device on the fixture emulator after the ADR-0014 sandbox change: lint, build, install, launch, 66,554-byte screenshot, audit; verifier checks_passed (exit status only); independent scoring screens 7/7, transitions 100%, rules/exceptional/lifecycle/app effects all true. Pre-existing project: not autonomous generation.",
-  "environment": "docs/evidence/adr0014/environment.txt",
+  "environment": "docs/evidence/adr0014.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "live: scripted model, emulator",
   "blocker": null,
@@ -2340,15 +2340,361 @@
    "src/agent_harness/cli.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0014/live-multiline-argument-diagnosis.txt",
-   "docs/evidence/adr0014/live/live-results.jsonl",
-   "docs/evidence/adr0014/pytest.txt"
+   "docs/evidence/adr0014.json#live-multiline-argument-diagnosis.txt",
+   "docs/evidence/adr0014.json#live/live-results.jsonl",
+   "docs/evidence/adr0014.json#pytest.txt"
   ],
   "observed": "Live finding: multi-line string tool arguments were cut at the first newline (streaming and non-streaming; plain-text replies were exact), so the model truncated calc.py. Fix: file tools accept arrays of lines (content_lines/old_lines/new_lines); --line-arguments offers only that form. Live: arrays exact in both modes; coding task passed with it.",
-  "environment": "docs/evidence/adr0014/environment.txt",
+  "environment": "docs/evidence/adr0014.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "LIVE_API + deterministic",
   "blocker": "cause (model output vs server tool-call parser) not determinable from the client",
   "next_action": null
+ },
+ {
+  "requirement_id": "REQ-ADR16-M0",
+  "test_id": "WINDOWS-IMPORTS",
+  "expected": "Every module imports and every test collects on Windows (no fcntl/termios at import)",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/device.py",
+   "tests/test_cli.py",
+   "tests/test_core.py::test_every_module_imports_without_posix_only_modules"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0016.json#m1/full-run.txt",
+   "docs/evidence/adr0016.json#m0/pytest-baseline.txt"
+  ],
+  "observed": "CI 48756757064 failed on Windows with fcntl/termios collection errors. Fixed; simulated Windows interpreter imports all modules and collects 302 tests. A real Windows CI run awaits push authorization."
+ },
+ {
+  "requirement_id": "REQ-ADR16-M0",
+  "test_id": "OPTIONAL-EXTRAS-CI",
+  "expected": "The web extra is installed and tested on all OSes in CI",
+  "status": "IN_PROGRESS",
+  "implementation_refs": [
+   ".github/workflows/ci.yml"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0016.json#m1/full-run.txt"
+  ],
+  "observed": "optional-extras job added; locally 46 passed, 3 live-only skipped. Not yet run on GitHub (push not authorized)."
+ },
+ {
+  "requirement_id": "REQ-ADR16-M0",
+  "test_id": "LINT-TYPECHECK",
+  "expected": "ruff and mypy run clean",
+  "status": "PASSED",
+  "implementation_refs": [],
+  "evidence_ids": [
+   "docs/evidence/adr0016.json#regression-2026-12-12/lint.txt"
+  ],
+  "observed": "ruff 0.8.6: \"All checks passed\" on src, benchmarks, tests; mypy 1.14.1 --ignore-missing-imports (as CI): no issues in 27 source files. Frozen ADR-0015 evaluator keeps one pre-existing F841, not edited.",
+  "history": [
+   {
+    "at": "2026-12-11",
+    "from": "BLOCKED",
+    "observed": "Installing ruff/mypy was refused by the session permission classifier (as P0.2-LINT in ADR-0015). Operator command in ADR-0016 section 1."
+   },
+   {
+    "date": "2026-12-12",
+    "change": "evidence attached: the row was PASSED without an evidence file"
+   }
+  ]
+ },
+ {
+  "requirement_id": "REQ-ADR16-M1",
+  "test_id": "SINGLE-RETRY-POLICY",
+  "expected": "One harness-owned retry policy; SDK retries off; every attempt counted and evented",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/reliability.py",
+   "src/agent_harness/kernel.py",
+   "src/agent_harness/providers.py",
+   "tests/live_cli.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0016.json#m1/full-run.txt",
+   "tests/test_core.py"
+  ],
+  "observed": "MAX_RETRIES=0; Kernel._request retries transient categories (6 attempts), honours Retry-After up to 15 min, never after history changed; driver no longer re-asks after provider errors."
+ },
+ {
+  "requirement_id": "REQ-ADR16-M1",
+  "test_id": "CYCLE-STAGNATION",
+  "expected": "Cycles and evidence-free stagnation are noted once, then stop the run",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/reliability.py",
+   "src/agent_harness/kernel.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0016.json#m1/full-run.txt",
+   "tests/test_core.py"
+  ],
+  "observed": "Gemini-style cycles 1-5 x5 over sorted-key hashes; 8 turns without mutation or unseen output; two strikes; reset on operator message."
+ },
+ {
+  "requirement_id": "REQ-ADR16-M1",
+  "test_id": "OUTPUT-LIMIT",
+  "expected": "A reply cut at the output limit is continued with an explicit note, at most twice",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/kernel.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0016.json#m1/full-run.txt",
+   "tests/test_core.py",
+   "tests/test_cli.py"
+  ],
+  "observed": "ADR-0015 live: 3,600,200 tokens spent regenerating a cut file write with nothing written."
+ },
+ {
+  "requirement_id": "REQ-ADR16-M1",
+  "test_id": "DEVICE-BLOCKER",
+  "expected": "A locked or disconnected device stops the run with an operator instruction instead of polling",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/tools.py",
+   "src/agent_harness/kernel.py",
+   "src/agent_harness/types.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0016.json#m1/full-run.txt",
+   "tests/test_core.py"
+  ],
+  "observed": "DEVICE_BLOCKED code; 3 consecutive blocked/disconnected device results -> blocked. Not yet exercised on hardware."
+ },
+ {
+  "requirement_id": "REQ-ADR16-M1",
+  "test_id": "RECOVER-VERIFYING",
+  "expected": "Runs killed during baseline or final verification recover and re-run the check",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/kernel.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0016.json#m1/full-run.txt",
+   "tests/test_core.py"
+  ],
+  "observed": "Real SIGKILL of a child kernel process in both phases; final check re-runs with no model request."
+ },
+ {
+  "requirement_id": "REQ-ADR16-M1",
+  "test_id": "OBJECTIVE",
+  "expected": "Optional persistent objective with cumulative budgets, evidence-gated continuation and verified vs claimed completion",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/objective.py",
+   "src/agent_harness/ide.py",
+   "src/agent_harness/cli.py",
+   "src/agent_harness/chat.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0016.json#m1/full-run.txt",
+   "tests/test_core.py"
+  ],
+  "observed": "Deterministic only; a live objective run belongs to M2/M6."
+ },
+ {
+  "requirement_id": "REQ-ADR16-M1",
+  "test_id": "EVENTS",
+  "expected": "Structured retry, heartbeat, progress, blocker, output_limit and objective events",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/kernel.py",
+   "src/agent_harness/chat.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0016.json#m1/full-run.txt",
+   "tests/test_core.py"
+  ],
+  "observed": "Persisted through the run event store; rendered by the interactive CLI."
+ },
+ {
+  "requirement_id": "REQ-ADR16-UPSTREAM",
+  "test_id": "REVIEW-MANIFEST",
+  "expected": "Upstream revisions reviewed and each mechanism reused, adapted or rejected with reasons",
+  "status": "PASSED",
+  "implementation_refs": [
+   "docs/design.md#adr-0016"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0016.json#m0/upstream-reviews.md#codex",
+   "docs/evidence/adr0016.json#m0/upstream-reviews.md#opencode",
+   "docs/evidence/adr0016.json#m0/upstream-reviews.md#kilocode",
+   "docs/evidence/adr0016.json#m0/upstream-reviews.md#gemini-cli",
+   "docs/evidence/adr0016.json#m0/upstream-reviews.md#claude-code-docs"
+  ],
+  "observed": "All four git revisions verified with rev-parse; Claude Code from official docs only."
+ },
+ {
+  "requirement_id": "REQ-ADR16-M2",
+  "test_id": "NOT-STARTED",
+  "expected": "Workload qualification profiles from live results",
+  "status": "NOT_STARTED",
+  "implementation_refs": [],
+  "evidence_ids": [],
+  "observed": "needs an authorized live token budget"
+ },
+ {
+  "requirement_id": "REQ-ADR16-M3",
+  "test_id": "NOT-STARTED",
+  "expected": "Flutter target qualified; ADR-0008 dependency acquisition completed",
+  "status": "IN_PROGRESS",
+  "implementation_refs": [],
+  "evidence_ids": [],
+  "observed": "Flutter 3.47.7 at ~/flutter; online probe build succeeded. Offline sandboxed build (pre-provisioned Gradle/pub caches) not yet qualified.",
+  "history": [
+   {
+    "at": "2026-12-11",
+    "from": "NOT_STARTED",
+    "observed": "needs approval to provision the Flutter SDK (~1 GB download)"
+   }
+  ]
+ },
+ {
+  "requirement_id": "REQ-ADR16-M4",
+  "test_id": "NOT-STARTED",
+  "expected": "Audit: semantic state identity, frontier reporting, unseen-app evaluation",
+  "status": "IN_PROGRESS",
+  "implementation_refs": [
+   "src/agent_harness/audit.py",
+   "src/agent_harness/design.py",
+   "src/agent_harness/device.py",
+   "src/agent_harness/prd.py"
+  ],
+  "evidence_ids": [],
+  "observed": "Fresh audit 5f2147e4cd58 completed through the CLI + app-audit skill: 605 steps, 67 states, 17 screens, 0 PRD problems. Live defects fixed with tests: splash taken as start state, unusable resume budgets, driver-killing action retried on every resume, device tools exempt from the repeat guard (ADR-0016 3b). Unseen-app evaluation still needs an authorized app.",
+  "history": [
+   {
+    "at": "2026-12-11",
+    "from": "NOT_STARTED",
+    "observed": "code work; unseen app needs operator authorization"
+   },
+   {
+    "at": "2026-12-11",
+    "from": "IN_PROGRESS",
+    "observed": "Structural state signature, launch settle, 2-failure edge drop, display geometry and the Screen design (D-id) PRD section implemented and tested (test_device.py, test_device.py). Unseen-app evaluation needs an authorized app."
+   }
+  ]
+ },
+ {
+  "requirement_id": "REQ-ADR16-M5",
+  "test_id": "NOT-STARTED",
+  "expected": "Studio design skills consolidated; design contract; render-first screens",
+  "status": "IN_PROGRESS",
+  "implementation_refs": [
+   "skills/android-app-build/SKILL.md",
+   "skills/app-audit/SKILL.md",
+   "skills/app-design-review/SKILL.md"
+  ],
+  "evidence_ids": [],
+  "observed": "skills/android-app-build (design contract -> render Home -> per-screen VERIFY), app-design-review (O1-O8 + rubric), app-audit written under MIT with app-factory provenance. CosmicMind/XIAS license review not done.",
+  "history": [
+   {
+    "at": "2026-12-11",
+    "from": "NOT_STARTED",
+    "observed": "license review of CosmicMind/Material and XIAS first"
+   }
+  ]
+ },
+ {
+  "requirement_id": "REQ-ADR16-M6",
+  "test_id": "NOT-STARTED",
+  "expected": "Harness-delivered app with functional and visual acceptance; Bible task re-evaluated",
+  "status": "BLOCKED",
+  "implementation_refs": [
+   "docs/evaluation/adr0016/TASK-bible-v2.md",
+   "docs/evaluation/adr0016/acceptance_bible_v2.py"
+  ],
+  "evidence_ids": [],
+  "observed": "Evaluator v2 frozen (FREEZE-bible-v2.md, amendment 1); B6 audio detection validated on hardware with a negative control. Live attempt 1 (docs/evidence/adr0016.json#m6/bible-v2-build/ATTEMPT-1.md): 6 x HTTP 429 on the first request, 0 tokens, stopped as failed/objective blocked. Blocked on the NVIDIA quota for thinkingmachines/inkling-2-small.",
+  "history": [
+   {
+    "at": "2026-12-11",
+    "from": "NOT_STARTED",
+    "observed": "needs M2-M5, phone and budget; studio quality needs independent human reviewers (none available)"
+   },
+   {
+    "at": "2026-12-11",
+    "from": "IN_PROGRESS",
+    "observed": "TASK-bible-v2 and evaluator v2 written (B1-B11, U1; B6 real TTS playback, B7 quiz correctness vs bundled KJV, B8 via test-clock extra). Evaluator validation on the ADR-0015 APK and freeze pending; harness build not started."
+   }
+  ]
+ },
+ {
+  "requirement_id": "REQ-ADR16-M7",
+  "test_id": "NOT-STARTED",
+  "expected": "Release qualification metrics and blockers",
+  "status": "NOT_STARTED",
+  "implementation_refs": [],
+  "evidence_ids": [],
+  "observed": "needs CI push authorization and lint permission"
+ },
+ {
+  "requirement_id": "REQ-ADR16-S3",
+  "test_id": "tests/test_core.py::test_a_reread_after_a_real_change_runs_and_an_unchanged_reread_is_refused; test_toggling_a_file_between_known_contents_is_not_progress; test_output_that_differs_only_in_timestamps_is_not_new_information; test_cyclic_device_navigation_is_detected_although_each_observation_id_is_new; tests/test_providers.py (web_fetch, run_command)",
+  "expected": "Repeated safe read-only calls are refused before dispatch (tool, arguments, input version) with a non-success REPEATED result; repeated identical command output is REPEATED (ok=false) and unrelated file changes do not reset it; toggled/rewritten file content is not progress; device navigation cycles are detected across new observation ids; strikes record the failed strategy and offer different options",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/kernel.py",
+   "src/agent_harness/reliability.py",
+   "src/agent_harness/types.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0016.json#regression-2026-12-12/pytest.txt"
+  ],
+  "observed": "DETERMINISTIC: 297 passed, 17 skipped (full suite, 2026-12-11).",
+  "history": [
+   {
+    "date": "2026-12-12",
+    "change": "evidence attached: the row was PASSED without an evidence file"
+   }
+  ]
+ },
+ {
+  "requirement_id": "REQ-ADR16-S4",
+  "test_id": "tests/test_core.py::test_unknown_usage_never_counts_as_zero_against_a_token_budget; test_a_message_does_not_replenish_a_used_objective_budget",
+  "expected": "Unknown token usage never counts as zero against an objective budget; an operator message cannot replenish a used objective budget (only an explicit higher total); failed strategies are restated at continuation; drivers report unknown aggregate usage as unknown",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/objective.py",
+   "src/agent_harness/kernel.py",
+   "src/agent_harness/ide.py",
+   "benchmarks/app_dev_live.py@ecc712f",
+   "tests/live_cli.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0016.json#regression-2026-12-12/pytest.txt"
+  ],
+  "observed": "DETERMINISTIC. benchmarks/app_dev_live.py@ecc712f and cli_script.py report tokens_all_runs=None when any run has unknown usage.",
+  "history": [
+   {
+    "date": "2026-12-12",
+    "change": "evidence attached: the row was PASSED without an evidence file"
+   }
+  ]
+ },
+ {
+  "requirement_id": "REQ-ADR16-S11",
+  "test_id": "tests/test_cli.py; docs/evaluation/FREEZE.md#bible-v1 amendment 4; docs/evaluation/adr0016/acceptance_bible_v2.py classification",
+  "expected": "A model-only finish is never reported as done; an unexecuted mandatory criterion is never classified as verified; acceptance failures return to the same conversation as sanitized repair requests (bounded)",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/chat.py",
+   "docs/evaluation/adr0016/acceptance_bible_v2.py",
+   "tests/live_cli.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0016.json#regression-2026-12-12/pytest.txt"
+  ],
+  "observed": "chat: \"model finished, unverified\"; acceptance_bible.py classification (amendment 4): the 8/8 conversation-2 APK is executed_checks_passed, not verified; cli_script accept step with max_repairs. v1 (acceptance_bible.py) was removed on 2026-12-12; the same classification is in acceptance_bible_v2.py (line 201).",
+  "history": [
+   {
+    "date": "2026-12-12",
+    "change": "evidence attached: the row was PASSED without an evidence file"
+   }
+  ]
  }
 ]

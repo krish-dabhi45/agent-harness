@@ -1,3 +1,0 @@
-{"base": {"p50_ms": 0.2817, "p95_ms": 0.5008, "n": 5000}, "cur": {"p50_ms": 0.3004, "p95_ms": 0.5241, "n": 5000}, "delta_p50_pct": 6.6, "delta_p95_pct": 4.7, "python": "3.12.16", "method": "same process, alternating order per iteration, warm, 100-line file"}
-{"base": {"p50_ms": 0.5695, "p95_ms": 1.4318, "n": 5000}, "cur": {"p50_ms": 0.6083, "p95_ms": 1.5171, "n": 5000}, "delta_p50_pct": 6.8, "delta_p95_pct": 6.0, "python": "3.12.16", "method": "same process, alternating order per iteration, warm, 100-line file"}
-{"base": {"p50_ms": 1.1269, "p95_ms": 1.4449, "n": 5000}, "cur": {"p50_ms": 1.1932, "p95_ms": 1.5297, "n": 5000}, "delta_p50_pct": 5.9, "delta_p95_pct": 5.9, "python": "3.12.16", "method": "same process, alternating order per iteration, warm, 100-line file"}

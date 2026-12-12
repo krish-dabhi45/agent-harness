@@ -1,7 +1,7 @@
 """Linux command sandbox: bubblewrap namespaces + seccomp-bpf + systemd user-scope cgroup limits.
 
 Same model as Claude Code's sandbox-runtime and Codex CLI on Linux (bubblewrap + seccomp). Exact policy:
-docs/decisions/ADR-0005-command-sandbox.md. No fallback: if any layer is unavailable the command is refused.
+docs/design.md#adr-0005. No fallback: if any layer is unavailable the command is refused.
 """
 import os, platform, shutil, struct, uuid
 from pathlib import Path

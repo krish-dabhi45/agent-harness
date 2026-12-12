@@ -1,9 +1,0 @@
-# ADR-0003: Per-action journal, hash-based reconciliation, owned-change undo, verification limits
-
-- Status: accepted for Phase 1 (P1.3–P1.5; K04, K06, K07, Q-series, ST01).
-- State schema v2 (`schema_versions` table; v0.2 DBs detected as v1 and migrated in place; newer schema refused). New `actions` table keyed `(run_id, turn, call_id)`; stores effect class, args digest (not args), path/before/after hashes, status, ok, code, committed mutations.
-- Commit protocol: intents + `executing` checkpoint in one SQLite transaction before any effect; outcomes + next checkpoint in one transaction after the batch.
-- Reconciliation (no blind replay): `read`/`none` → NO_EFFECT; file writes → NOT_APPLIED if current hash = expected pre-image, APPLIED if it equals the known post-image (`write_file` only), else UNKNOWN; commands → UNKNOWN. Runs on cancel/timeout/error inside the kernel and via operator `recover` after a crash (status `executing` or `running`). Any UNKNOWN → status `recovery_required` (terminal; start a new run after inspection).
-- Undo: `write_file`/`edit_file` store pre-images in a private content-addressed blob dir (state dir, 0700). `undo` replays committed mutations in reverse, restoring only files whose current hash equals what the run wrote; stops with CONFLICT otherwise. Never uses git reset.
-- Verification gate: verifier argv elements naming existing files are hash-pinned at run creation; a change → `blocked`. Two identical consecutive failures → `blocked`; more than `max_repairs` (3) failures → `failed_checks`. Verifier output is redacted. New statuses are additive; v0.2 transport statuses unchanged.
-- Limitations: no cross-file transaction manifest yet; `edit_file` has no recorded post-image (UNKNOWN if interrupted mid-change by something else); blob retention unbounded (retention policy pending, D06); directories used by verifiers (e.g. pytest discovery) are not pinned.

@@ -35,7 +35,8 @@ Ctrl-C cancels a running task. Ctrl-D or /exit quits; conversations stay saved f
   /cancel                       cancel the running task
   /artifacts                    stored artifacts and where evidence lives
   /exit                         quit"""
-DONE={'unverified':'done (no verifier configured, so the result is not independently checked)','checks_passed':'done, operator checks passed'}
+# ADR-0016 §11: the model stopping is not completion. Only an operator check that passed is reported as done.
+DONE={'unverified':'model finished, unverified (no operator check configured)','checks_passed':'done, operator checks passed'}
 
 class Chat:
     def __init__(self,a,factory=default_provider,out=sys.stdout):
@@ -212,6 +213,13 @@ class Chat:
             self.say(f"  · verification {'passed' if d['ok'] else 'failed'}{': '+d['problem'] if d.get('problem') else ''}")
         elif k in ('compaction','image_limit','context_overflow','verification_baseline','approval'): self.say(f'  · {k}')
         elif k=='audit': self.say(f'  · {d}')
+        elif k=='retry': self.say(f"  · provider {d['category']}{' (HTTP '+str(d['status'])+')' if d.get('status') else ''}: retry {d['attempt']} in {d['wait_s']:g}s ({d['basis']})")
+        elif k=='heartbeat': self.say(f"  · still waiting ({d['phase'].replace('_',' ')}, {d['elapsed_s']}s)")
+        elif k=='output_limit': self.say(f"  · reply cut off at the output limit; asked to continue in parts ({d['streak']})")
+        elif k=='blocker': self.say(f"  ! blocked: {d['reason']}")
+        elif k=='objective':
+            u=d['used']; sg=d.get('segment')
+            self.say(f"  ◆ objective {d['status']}: segment {u['segments']}"+(f" ({sg['status']}, {sg['mutations']} file change(s))" if sg else '')+f", {u['tokens']:,} tokens, {u['api_attempts']} API attempt(s)"+(f" · {d['stop_reason']}" if d.get('stop_reason') else ''))
 
     # --- commands -----------------------------------------------------------------------------------------------
     async def command(self,line):

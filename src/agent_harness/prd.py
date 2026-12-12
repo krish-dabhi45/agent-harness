@@ -10,16 +10,17 @@ error), and tags name the claim's standing: observed (seen on the device), infer
 advertised (public web text, untrusted), proposed (a design decision with a recorded rationale) and inaccessible (not
 exercised; why is recorded). Nothing about the backend is stated unless advertised."""
 import json, re
-from collections import deque
-from .device import element_key
+from pathlib import Path
+from .device import AD_TEXT, ad_element, element_key
+from . import design
 from .audit import DENY
 
-SECTIONS = ['App', 'Feature inventory', 'User journeys', 'Screen specifications', 'Functional requirements', 'Business rules',
+SECTIONS = ['App', 'Feature inventory', 'User journeys', 'Screen specifications', 'Screen design', 'Functional requirements', 'Business rules',
             'Data lifecycle', 'Exceptional states', 'Acceptance criteria', 'Traceability', 'Unresolved behavior', 'Sources']
 NO_TAG = {'App', 'Traceability', 'Sources'}
 TAG = re.compile(r'\[(observed|inferred|advertised|proposed|inaccessible): ([^\]]+)\]')
-ID = re.compile(r'\b([SEBFP]\d{2,})\b')
-ID_LINE = re.compile(r'^(?:##|-)\s+([SEBFP]\d{2,})\s+·', re.M)
+ID = re.compile(r'\b([SEBFPD]\d{2,})\b')
+ID_LINE = re.compile(r'^(?:##|-)\s+([SEBFPD]\d{2,})\s+·', re.M)
 STATUS_LINE = re.compile(r'^\s*[-*]\s+\S.*\bstatuses:\s*\S')
 MOVE_LINE = re.compile(r'^\s*[-*]\s+\S.*→.*\bwhen\b\s*\S')
 NONE_LINE = re.compile(r'^\s*[-*]\s+none:\s*\S', re.I)
@@ -30,12 +31,17 @@ BACKEND = re.compile(r'\b(server|backend|api|endpoint|database|cloud|sync(ed|s)?
 SOURCE_LOOK = re.compile(r'#[0-9A-Fa-f]{6}\b|\b(reuse|copy|same|identical|original)\b[^.]{0,40}\b(icon|logo|colou?rs?|palette|font|image|asset|theme|artwork)', re.I)
 norm = lambda t: re.sub(r'\s+', ' ', t.replace('\\n', ' '))
 
+AD_LOADING = re.compile(r'\b(?:preparing|loading) (?:an? )?ads?\b', re.I)  # an in-app interstitial's placeholder
+def label_of(e): return e.get('text') or e.get('label') or ''
+
 def q(t): return '"' + ' '.join(str(t).split()).replace('"', "'") + '"'  # device text may span lines; one PRD line each
 
 class Prd:
     """Builds evidence and requirement lines from the audit tables. Only what the audit recorded is stated."""
-    def __init__(self, db, audit_id, name=None, research=()):
+    def __init__(self, db, audit_id, name=None, research=(), artifacts=None):
         self.db, self.id = db, audit_id
+        # screenshots live in the state's artifact store (<db stem>-artifacts/<sha[:2]>/<sha>) unless given
+        self.artifacts = Path(artifacts) if artifacts else next((Path(f).with_name(Path(f).stem + '-artifacts') for _, n, f in db.execute('PRAGMA database_list') if n == 'main' and f), None)
         row = db.execute('SELECT package, serial, config, status, stats FROM audits WHERE id=?', (audit_id,)).fetchone()
         if not row: raise ValueError(f'no audit {audit_id}')
         self.package, self.serial, self.cfg, self.status, self.stats = row[0], row[1], json.loads(row[2]), row[3], json.loads(row[4] or '{}')
@@ -64,7 +70,10 @@ class Prd:
         if kind == 'key': return 'press Back'
         cls, _, name = key.partition('|')
         what = self.names.get(key, name.split(':id/')[-1])
-        return f'{"type into" if kind == "type" else "scroll" if kind == "scroll" else "tap"} {q(what) if key in self.real else f"the {cls} (id {what})"}'
+        verb = "type into" if kind == "type" else "scroll" if kind == "scroll" else "tap"
+        if key in self.real: return f'{verb} {q(what)}'
+        inner = self.inner.get(key)
+        return f'{verb} the {cls} containing {", ".join(q(t) for t in inner[:3])}' if inner else f'{verb} the {cls} (id {what or "none"})'
 
     def effect(self, eff):
         words = {'appeared': 'shows', 'disappeared': 'hides', 'enabled': 'enables', 'disabled': 'disables', 'checked': 'turns on', 'unchecked': 'turns off'}
@@ -83,6 +92,15 @@ class Prd:
             if name: self.names[element_key(e)] = name; self.real.add(element_key(e))  # a hint seen in any variant beats the id (hints vanish once text is typed)
             else: self.names.setdefault(element_key(e), e['rid'].split(':id/')[-1])
         self.entered = self.stats.get('entered', {})
+        # an unlabelled target is named by the texts drawn inside its bounds (first state that shows it)
+        self.inner = {}
+        for st in self.states.values():
+            for e in st['elements']:
+                k = element_key(e)
+                if k in self.real or k in self.inner: continue
+                l, t, r, b = e['bounds']
+                txt = [c.get('text') or c.get('label') for c in st['elements'] if c is not e and (c.get('text') or c.get('label')) and l <= c['bounds'][0] and t <= c['bounds'][1] and c['bounds'][2] <= r and c['bounds'][3] <= b]
+                if txt: self.inner[k] = txt
         screens = []
         for s, st in self.states.items():
             if s in own and st['screen'] not in screens: screens.append(st['screen'])
@@ -133,6 +151,7 @@ class Prd:
                 hint = f' with hint {q(e["hint"])}' if e.get('hint') and e.get('hint') != what else ''
                 A['Screen specifications'].append(f'- {kind} {q(what)}{hint} [observed: {sid[sc]}]')
             if len(variants) > 1: A['Screen specifications'].append(f'- {len(variants)} observed variants of this screen (controls shown, enabled or checked differ) [observed: {sid[sc]}]')
+        self._design(screens, own, sid)
         # Transitions, features, requirements
         start = next((s for s in self.states if self._own(s)), None)
         fr = 0; seen = set()
@@ -146,6 +165,7 @@ class Prd:
             fr += 1
             line = f'{self.label(ev)} on {scr(a)} → {out}'
             A['Feature inventory'].append(f'- {line} [observed: {sid[scr(a)]}, {eid}]')
+            if out == 'shows no visible change': continue  # recorded in the inventory; not a requirement to build
             A['Functional requirements'].append(f'- FR-{fr:02d} · {line} [observed: {eid}]')
             A['Acceptance criteria'].append(f'- AC-{fr:02d} · Given {scr(a)} is shown, when the user does {self.label(ev)}, then the app {re.sub(r" \[S\d+\]", "", out)} [observed: {eid}]')
             A['Traceability'].append(f'| FR-{fr:02d} | {eid} | {sid[scr(a)]} | {", ".join(self.evidence[sid[scr(a)]]["screenshots"][:1]) or "-"} |')
@@ -166,6 +186,48 @@ class Prd:
         A['Sources'] += [f'- Device audit {self.id}: SQLite tables audits, audit_states, audit_events, audit_steps; hierarchies and screenshots in the run artifact store (SHA-256 named)']
         A['Sources'] += [f'- {fid} · {self.evidence[fid]["url"]}' for fid in self.evidence if fid[0] == 'F']
         return self
+
+    def _design(self, screens, own, sid):
+        """Screen design: per distinct state, the classified components in dp, layout metrics and the measured visual tone."""
+        A = self.lines['Screen design']; disp = self.cfg.get('display'); unit = 'dp'
+        A.append('Components are classified from the element tree (kind inferred from class, flags and geometry); sizes and positions are '
+                 'measured. Corner radius, elevation, typeface and icon artwork cannot be read from the tree and are not stated. Colour '
+                 'families describe the reference\'s tone only; the redesign defines its own palette.')
+        for sc in screens:
+            variants = []
+            for s in (s for s in own if self.states[s]['screen'] == sc):
+                if any(ad_element(e, self.states[s]['elements']) or AD_TEXT.match(label_of(e)) or AD_LOADING.search(label_of(e)) for e in self.states[s]['elements']): continue  # an ad overlay is not the app's design
+                png = self._png(self.states[s]['screenshot'])
+                d = disp
+                if not d and png and (size := design.decodable(png)):  # older audits did not record density: measure in pixels
+                    d, unit = {'width_px': size[0], 'height_px': size[1], 'density_dpi': 160}, 'px'
+                if d: variants.append((s, design.components(self.states[s]['elements'], d), png, d))
+            for s, comps in design.distinct([(v[0], v[1]) for v in variants]):
+                _, _, png, d = next(v for v in variants if v[0] == s)
+                tone = design.tone(png) if png else None; lay = design.layout(comps, d)  # tone None: screenshot unreadable
+                did = self._add('D', s, {'screen': sc, 'state': s, 'screenshot': self.states[s]['screenshot'], 'display': d, 'unit': unit, 'tone': tone, 'layout': lay, 'components': comps})
+                A.append(f'### {sid[sc]} · {sc} — {did} (state {s})')
+                if tone: A.append(f'- canvas {lay["width_dp"]}×{lay["height_dp"]} {unit}; {tone["mode"]} theme; colour families by share of pixels: ' + ', '.join(f'{f} {p} %' for f, p in tone['families']) + f' [observed: {did}]')
+                if lay['side_margin_dp'] is not None: A.append(f'- side margin {lay["side_margin_dp"]} {unit}' + (f'; vertical gaps between blocks {", ".join(map(str, lay["gaps_dp"]))} {unit}' if lay['gaps_dp'] else '') + f' [observed: {did}]')
+                i = 0
+                while i < len(comps):  # same kind and size in a run: one grid/row line
+                    c = comps[i]; j = i + 1
+                    while j < len(comps) and comps[j]['kind'] == c['kind'] and all(abs(a - b) <= 2 for a, b in zip(comps[j]['box_dp'][2:], c['box_dp'][2:])): j += 1  # rounding
+                    x, y, w, h = c['box_dp']
+                    labels = [lab for g in comps[i:j] for lab in g['labels'][:1 if j - i > 1 else 6] if lab]
+                    said = ', '.join(t if t in ('(icon)', '(icon only)') else q(t[:80]) for t in labels[:8])  # placeholders are the generator's words, not device text + (f' and {len(labels) - 8} more labels' if len(labels) > 8 else '')
+                    if j - i > 1:
+                        cols = len({g['box_dp'][0] for g in comps[i:j]})
+                        A.append(f'- {"grid" if cols > 1 and cols < j - i else "row" if cols > 1 else "column"} of {j - i} {c["kind"]}s, {w}×{h} {unit} each, {cols} per row, from y {y} {unit}' + (f': {said}' if said else '') + f' [inferred: {did}]')
+                    else:
+                        extra = f', {c["items"]} items' if c.get('items') else f', {c["actions"]} action(s)' if c.get('actions') else ''
+                        A.append(f'- {c["kind"]} {w}×{h} {unit} at x {x}, y {y} {unit}{extra}' + (f' (id {c["id"]})' if c['id'] else '') + (f': {said}' if said else '') + f' [inferred: {did}]')
+                    i = j
+
+    def _png(self, sha):
+        if not sha or not self.artifacts: return None
+        f = self.artifacts/sha[:2]/sha
+        return f.read_bytes() if f.is_file() else None
 
     def _own(self, s): return s in self.states and self.states[s]['screen'] and self.in_app(s) and any(e['rid'].startswith(self.package) or not e['rid'] for e in self.states[s]['elements'])
 
@@ -225,7 +287,7 @@ class Prd:
         for v, field in self.entered.items():
             typed_on = next((self.states[a]['screen'] for n, a, ev, b, m, eff in self.steps if eff.get('value') == v and a in self.states), None)
             if typed_on not in sid: continue
-            shown, statuses, moves, destroy = {}, [], {}, None
+            shown, moves, destroy = {}, {}, None
             for n, a, ev, b, mode, eff in self.steps:
                 if b not in self.states: continue
                 if 'values_seen' not in eff: continue  # an observation that did not record visible values proves nothing
@@ -408,7 +470,7 @@ def check(prd_md, evidence_md, corpus, redesign=True):
         if not re.search(rf'\b{c}\b', prd_md): bad.append(f'{c} (evidence) is not cited by the PRD: specify it, or list it in Unresolved behavior')
     return bad
 
-def generate(db, audit_id, name=None, research=()):
-    p = Prd(db, audit_id, name, research).build()
+def generate(db, audit_id, name=None, research=(), artifacts=None):
+    p = Prd(db, audit_id, name, research, artifacts).build()
     md, ev = p.markdown(), p.evidence_md()
     return {'markdown': md, 'evidence': ev, 'structured': p.structured(), 'problems': check(md, ev, p.corpus())}

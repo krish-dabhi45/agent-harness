@@ -1,4 +1,0 @@
-Linux 7.0.0-44-generic x86_64, 4 CPUs; Python 3.12.16 (.venv; uv.lock: openai 2.54.0, anthropic 0.125.0); uv 0.13.6
-node v22.21.1; git 2.53.0; bubblewrap 0.11.1; inotify max_user_watches 65536
-language server: Dart SDK version: 3.13.5 (stable) (Tue Sep 29 01:00:52 2026 -0700) on "linux_x64" (dart language-server --protocol=lsp); no Python/TS language server installed
-no internet access used by tests or benchmarks; uv lock contacted https://pypi.org/simple

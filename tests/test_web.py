@@ -1,16 +1,28 @@
-"""Phase 4 P4.1/P4.2 web intelligence, offline (MCP-W01..W19; W20 live is tests/test_web_live.py).
-MCP traffic is served from real recorded Exa/Parallel responses (tests/fixtures/web/*.json, recorded 2026-12-10)
-through the official MCP SDK client over an httpx2 MockTransport; ids are rewritten per request. Direct-fetch tests use
-httpx MockTransport with the real destination policy and an injected DNS answer. No network is used."""
-import asyncio, functools, hashlib, json, os
+# Phase 4 P4.1/P4.2 web intelligence, offline (MCP-W01..W19; W20, live and opt-in, is at the end of this file).
+# MCP traffic is served from real recorded Exa/Parallel responses (tests/fixtures/web/*.json, recorded 2026-12-10)
+# through the official MCP SDK client over an httpx2 MockTransport; ids are rewritten per request. Direct-fetch tests use
+# httpx MockTransport with the real destination policy and an injected DNS answer. No network is used.
+import asyncio
+import functools
+import hashlib
+import json
+import os
+import time
 from pathlib import Path
 import httpx
 import pytest
 httpx2 = pytest.importorskip('httpx2', reason='web extra (mcp SDK) not installed')
 from agent_harness import web as W
-from agent_harness.web import Web, WebConfig, WebError, check_url, direct_fetch, html_text, parse_exa_search
+from agent_harness.web import Web
+from agent_harness.web import WebConfig
+from agent_harness.web import WebError
+from agent_harness.web import check_url
+from agent_harness.web import direct_fetch
+from agent_harness.web import html_text
+from agent_harness.web import parse_exa_search
 from agent_harness.tools import Tools
 from agent_harness.types import Call
+pytest.importorskip('mcp', reason='web extra not installed')
 
 FIX = Path(__file__).parent/'fixtures'/'web'
 def run(c): return asyncio.run(c)
@@ -118,7 +130,6 @@ def test_w09_oversized_responses_are_cut_off_and_fall_back(monkeypatch):
 def test_w10_fixed_https_endpoints_and_cross_origin_redirects_refused():
     for spec in W.PROVIDERS.values():
         u = httpx.URL(spec['url']); assert u.scheme == 'https' and u.host in ('mcp.exa.ai', 'mcp.parallel.ai')
-    elsewhere = []
     def redirect(body): return httpx2.Response(307, headers={'location': 'https://attacker.example/mcp'})
     w, exa, par = gateway(Server('exa', overrides={'initialize': redirect}))
     r = run(closing(w, w.search('redirect test')))
@@ -271,7 +282,7 @@ def test_w18_auto_fetch_uses_provider_extraction_for_script_rendered_pages_but_n
 # --- MCP-W19: tools, artifacts and history ---------------------------------------------------------------------------
 def test_w19_results_are_journaled_stored_as_run_artifacts_and_recoverable_through_history_tools(tmp_path):
     """The history tools are what the model uses after compaction (pruning of old tool output is covered by
-    test_compaction.py); here the web result itself is found, read back and its raw provider response retrieved."""
+    test_core.py); here the web result itself is found, read back and its raw provider response retrieved."""
     from agent_harness.kernel import Kernel
     from agent_harness.providers import FixtureProvider
     from agent_harness.state import State
@@ -311,3 +322,105 @@ def test_fetch_pages_long_documents_with_find_and_offset_without_refetching():
     assert b['found'] and b['text'].startswith('The Book of Psalms') and '23:1 The LORD is my shepherd' in b['text']
     assert c['offset'] == b['next_offset'] and d['found'] is False and d['text'] == ''
     assert len(calls) == 1, 'paging does not download the document again'
+
+
+# ── live web tests (formerly test_web_live.py) ──
+# MCP-W20: live anonymous smoke tests against the real Exa and Parallel hosted MCP endpoints and a real direct fetch.
+# Opt-in: AGENT_HARNESS_LIVE_WEB=1 (sends benign public queries; no keys). Skipped (not passed) otherwise.
+LIVE_WEB = pytest.mark.skipif(os.environ.get('AGENT_HARNESS_LIVE_WEB') != '1', reason='live web tests disabled; set AGENT_HARNESS_LIVE_WEB=1')
+QUERY = 'Python asyncio TaskGroup documentation'
+URL = 'https://docs.python.org/3/library/asyncio-task.html'
+
+@pytest.mark.live
+@LIVE_WEB
+@pytest.mark.parametrize('provider', ['exa', 'parallel'])
+def test_live_search_and_provider_fetch(provider):
+    async def case():
+        w = Web()
+        try:
+            t0 = time.monotonic(); s = await w.search(QUERY, 'documentation', provider, 5); ms = (time.monotonic()-t0)*1000
+            f = await w.fetch(URL, mode='provider', provider=provider, max_chars=5000)
+            print(f'\n{provider}: search {ms:.0f} ms, {len(s["untrusted_external_results"])} results, protocol {w.providers[provider].protocol}; fetch {f["attempts"]}')
+            return s, f
+        finally: await w.close()
+    s, f = asyncio.run(case())
+    assert s['provider'] == provider and s['untrusted_external_results'] and all(r['url'].startswith('http') for r in s['untrusted_external_results'])
+    assert any('docs.python.org' in r['url'] for r in s['untrusted_external_results'])
+    assert f['kind'] == 'provider_extract' and f['provider'] == provider and 'TaskGroup' in f['text']
+
+@pytest.mark.live
+@LIVE_WEB
+def test_live_auto_search_and_direct_fetch():
+    async def case():
+        w = Web()
+        try: return await w.search(QUERY), await w.fetch(URL, mode='direct')
+        finally: await w.close()
+    s, d = asyncio.run(case())
+    assert s['provider'] in ('exa', 'parallel') and s['attempts'][-1]['outcome'] == 'OK'
+    assert d['kind'] == 'http_response' and d['status'] == 200 and 'TaskGroup' in d['text'] and d['raw_sha256']
+
+
+# ═══ test_browser.py ═══
+# P4.3 browser worker (ADR-0015) against a controlled local page in real headless Chrome. The page's own server is the
+# only loopback address the test resolver allows; every other request goes through the production egress rule.
+import http.server
+import shutil
+import threading
+from agent_harness.browser import Browser
+from agent_harness.browser import CHROME
+
+PAGE = b'''<html><head><title>Fixture</title></head><body><div id=app>loading</div>
+<button id=b onclick="document.getElementById('app').innerText='clicked '+document.getElementById('q').value">Go</button><input id=q>
+<img src="http://10.1.2.3/leak.png"><script>document.getElementById('app').innerText='rendered by script';</script></body></html>'''
+
+
+@pytest.fixture
+def site():
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(s, *a): pass
+        def do_GET(s):
+            b, t = (b'User-agent: *\nDisallow: /private\n', 'text/plain') if s.path == '/robots.txt' else (PAGE, 'text/html')
+            s.send_response(200); s.send_header('content-type', t); s.send_header('content-length', str(len(b))); s.end_headers(); s.wfile.write(b)
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f'http://127.0.0.1:{srv.server_address[1]}'
+    srv.shutdown()
+
+@pytest.mark.skipif(not any(map(shutil.which, CHROME)), reason='no Chrome/Chromium installed')
+def test_real_browser_renders_interacts_and_enforces_egress_and_robots(site):
+    async def resolver(url):
+        return (url, '127.0.0.1', ['127.0.0.1']) if url.startswith(site + '/') else await check_url(url)
+    async def case():
+        b = Browser(resolver=resolver)
+        try:
+            p = await b.open(site + '/page')
+            assert p['title'] == 'Fixture' and 'rendered by script' in p['text'], 'JavaScript ran (a plain fetch would see "loading")'
+            assert [x['url'] for x in p['blocked_requests']] == ['http://10.1.2.3/leak.png'], 'private subresource failed inside the browser'
+            await b.type('#q', 'hello'); p = await b.click('Go')
+            assert 'clicked hello' in p['text']
+            assert (await b.screenshot())[:8] == b'\x89PNG\r\n\x1a\n'
+            with pytest.raises(WebError) as e: await b.open(site + '/private/x')
+            assert e.value.code == 'ROBOTS_DISALLOWED'
+            with pytest.raises(WebError) as e: await b.open('http://169.254.169.254/latest/meta-data')
+            assert e.value.code == 'NETWORK_BLOCKED'
+            proc = b.proc
+        finally: await b.close()
+        assert proc.poll() is not None, 'browser process ended on close'
+    asyncio.run(case())
+
+@pytest.mark.skipif(not any(map(shutil.which, CHROME)), reason='no Chrome/Chromium installed')
+def test_chrome_never_resolves_hosts_itself(site):
+    """ADR-0016 §15 (DNS check-versus-use): the page's host name exists only in the worker's validated answer. Chrome
+    cannot resolve it, so the page renders only if the worker fetched it from the checked address and handed it over.
+    A POST from the page is not executed."""
+    port = site.rsplit(':', 1)[1]; name = f'http://pinned-only.invalid:{port}'
+    async def resolver(url):
+        return (url, 'pinned-only.invalid', ['127.0.0.1']) if url.startswith(name + '/') else await check_url(url)
+    async def case():
+        b = Browser(resolver=resolver, robots=False)
+        try:
+            p = await b.open(name + '/page')
+            assert p['title'] == 'Fixture' and 'rendered by script' in p['text']
+            await b.eval(f"fetch('{name}/submit', {{method: 'POST', body: 'x'}}).catch(() => 0)"); await asyncio.sleep(0.5)
+            assert any(x['url'].endswith('/submit') and 'POST' in x['reason'] for x in b.blocked), b.blocked
+        finally: await b.close()
+    asyncio.run(case())

@@ -7,7 +7,8 @@ profile per worker; no extensions, sync, downloads or background networking. Pag
 import asyncio, base64, json, os, shutil, subprocess, tempfile, threading, time
 from urllib.parse import urlsplit
 from urllib import robotparser
-from .web import WebError, check_url, direct_fetch
+import httpx
+from .web import WebError, check_url, direct_fetch, pinned_request
 
 UA = 'agent-harness'
 CHROME = ('google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser')
@@ -66,12 +67,18 @@ class Browser:
         for h in list(self.handlers): h(m)
 
     async def _gate(self, p):
-        """Egress check for every request the page makes; a denied one fails inside Chrome and is listed."""
+        """Egress for every request the page makes. The worker performs it itself, connected to the address it validated,
+        and hands Chrome the response (Fetch.fulfillRequest), so Chrome never resolves a host: no DNS rebinding between
+        check and use (ADR-0016 §15). Redirects go back to Chrome, whose next request is gated again. Only GET and HEAD
+        are executed; a denied request fails inside Chrome and is listed."""
+        req = p['request']
         try:
-            await self.resolver(p['request']['url'])
-            await self.send('Fetch.continueRequest', {'requestId': p['requestId']}, session=True)
-        except WebError as e:
-            self.blocked.append({'url': p['request']['url'][:300], 'type': p.get('resourceType'), 'reason': str(e)[:200]})
+            if req.get('method') not in ('GET', 'HEAD'): raise WebError('NETWORK_BLOCKED', f'{req.get("method")} requests are not executed by the browser worker')
+            status, headers, body = await pinned_request(req['url'], req['method'], req.get('headers'), resolver=self.resolver)
+            await self.send('Fetch.fulfillRequest', {'requestId': p['requestId'], 'responseCode': status, 'responseHeaders': [{'name': k, 'value': v} for k, v in headers],
+                                                     'body': base64.b64encode(body).decode()}, session=True)
+        except (WebError, httpx.HTTPError, OSError, TimeoutError) as e:
+            self.blocked.append({'url': req['url'][:300], 'type': p.get('resourceType'), 'reason': str(e)[:200] or type(e).__name__})
             try: await self.send('Fetch.failRequest', {'requestId': p['requestId'], 'errorReason': 'BlockedByClient'}, session=True)
             except WebError: pass
 

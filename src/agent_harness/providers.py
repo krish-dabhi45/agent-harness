@@ -4,8 +4,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from .types import Call, Turn
 
-# SDK-level retries only (429/5xx/connection, honours Retry-After); the harness adds none, so attempts never multiply.
-MAX_RETRIES = 2
+# No SDK-level retries: Kernel._request is the one retry policy, so attempts never multiply.
+MAX_RETRIES = 0  # ADR-0016: the kernel owns retries (reliability.py), so every physical attempt is counted and evented
 TIMEOUT = 90
 
 def public_url(url):
@@ -402,7 +402,7 @@ class FixtureProvider:
     def __init__(self, model):
         self.model = model
         self.turns = [Turn([decode_call(c['id'], c['name'], c.get('arguments', {})) for c in t.get('calls', [])], t.get('text', ''),
-            {'fixture': True}, t.get('complete', True)) for t in json.loads(Path(model).read_text(encoding='utf-8'))]
+            {'fixture': True}, t.get('complete', True), meta=t.get('meta', {})) for t in json.loads(Path(model).read_text(encoding='utf-8'))]
     def start(self, task, images): return [{'role':'user','content':task}]
     async def turn(self, history, tools, emit):
         # Index by transcript position (not an iterator) so a resumed run continues where it paused.

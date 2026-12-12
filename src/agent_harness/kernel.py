@@ -5,6 +5,8 @@ from .types import Call, Result
 from .security import redact
 from .providers import ANTHROPIC_COMPACT_MIN, SYSTEM, breakdown, error_category, is_context_overflow, _total
 from . import verify as V
+from . import reliability as R
+from . import objective
 
 # Token estimate when the provider has not measured the text yet: ~3 chars/token errs high (safe side).
 CHARS_PER_TOKEN=3
@@ -17,6 +19,14 @@ COMPACT_AT=0.75     # compaction trigger, fraction of the input budget (plan s.7
 COMPACT_TARGET=0.55 # local pruning target, fraction of the input budget
 SAFETY=0.05         # of the window, reserved for estimation error
 EXHAUSTED='CONTEXT_BUDGET_EXHAUSTED'
+HEARTBEAT=20.0  # seconds between heartbeat events while waiting on the provider or a retry backoff
+OUTPUT_LIMIT_CONTINUES=2  # cut-off replies continued with a note before the run stops as incomplete (OpenCode llm.ts L430-460)
+DEVICE_BLOCKED_LIMIT=3  # consecutive device results needing the operator before the run stops as blocked
+# ADR-0016 §3: read-only tools whose repeated identical call is refused before dispatch while their input is unchanged.
+PATH_READS=frozenset({'read_file','read_image'})                                  # input: that file
+WORKSPACE_READS=frozenset({'list_files','search_code','index_search','find_symbol','code_intel','index_dependencies'})  # input: the workspace
+STATIC_READS=frozenset({'web_search','web_fetch','skill_load','skill_read','history_get','history_read'})  # fixed for the run
+WORKSPACE_EXEC=frozenset({'run_command','run_capability'})  # may change files without reporting them: bump the workspace version
 
 def _chars(obj):
     """Character weight of a transcript; base64 images counted as IMAGE_TOKENS each."""
@@ -98,9 +108,12 @@ class Kernel:
     def recover(self,rid):
         """Deterministic, model-free recovery of a run interrupted while executing tools (caller holds the workspace lock)."""
         status,data=self.state.load(rid)
-        if status not in ('running','executing'): raise ValueError(f'run status {status}; only runs interrupted while waiting for the model or executing tools can be recovered')
+        if status not in ('running','executing','verifying'): raise ValueError(f'run status {status}; only runs interrupted while waiting for the model, executing tools or verifying can be recovered')
         self._check_config(data)
         self.tools.history_source=(self.state,rid,data)  # reconcile reads this run's provisioning journal
+        if status=='verifying':  # the operator's check was running: run it again on resume, before any model request
+            data['reverify']=True; data['reason']='recovered: interrupted during verification; the check runs again on resume'
+            self.state.save(rid,'paused',data); return 'paused',data
         # 'running' is checkpointed only at complete tool-result boundaries, so nothing is pending.
         if status=='running' and not self.state.actions(rid,'INTENT'):
             data['reason']='recovered: interrupted while waiting for the model; resumable'
@@ -112,24 +125,38 @@ class Kernel:
             self.state.record_results(rid,data['turns'],outcomes,'recovery_required',data); return 'recovery_required',data
         data['reason']='recovered: interrupted actions reconciled by content hash; resumable'
         self.state.record_results(rid,data['turns'],outcomes,'paused',data); return 'paused',data
-    def follow_up(self,rid,text,images=()):
+    def follow_up(self,rid,text,images=(),objective_budget=None):
         """ADR-0015: the operator's next message in the same conversation, appended to the persisted history. Turn, call,
-        token and repair budgets apply per message (the segment starting here); usage stays cumulative in the run."""
+        token and repair budgets apply per message (the segment starting here); usage stays cumulative in the run.
+        ADR-0016 §4: a message never adds to a persistent objective's cumulative budget; once it is used, only an explicit
+        objective_budget (new totals, at least the amounts already used) authorizes more work on it."""
         status,data=self.state.load(rid)
+        o=data.get('objective_state')
+        if objective_budget is not None:
+            if not o: raise ValueError('objective_budget given, but this conversation has no objective')
+            objective.raise_budget(o,**objective_budget)
+        elif o and o['status']=='budget_limited':
+            raise ValueError(f"the objective's cumulative budget is used ({o['stop_reason']}); a message does not add budget. Raise it explicitly (objective budget) or start a new conversation")
         if status not in FOLLOW_UP: raise ValueError(f'run status {status}; a follow-up needs a finished or paused run'+(' (run --recover first)' if status in ('running','executing') else ''))
         if data.get('pending_approval'): raise ValueError('run awaits an operator approval decision; approve or deny it first')
         self._check_config(data)
         err=self.provider.pairs_error(data['history']) if hasattr(self.provider,'pairs_error') else None
         if err: raise ValueError(f'run history is not continuable ({err}); start a new conversation')
+        if status=='incomplete' and 'output limit' in (data.get('reason') or ''):  # the cut-off reply was discarded; without this the model regenerates it unchanged
+            text=(f"[harness: your previous response was cut off at the output limit and discarded, so none of its tool calls ran ({data['reason'].split(';')[0]}). "
+                  'Keep each response well under that limit: write a large file in parts (write_file with the first part, then edit_file to append the rest).]\n\n')+text
         data['history'].extend(self.provider.start(text,images)); data['operator_note']=text
         data['segment']={'turns':data['turns'],'calls':data['calls'],'tokens':data.get('tokens_used',0),'messages':data.get('segment',{}).get('messages',1)+1}
-        for k in ('verify_failures','budget_overshoot','reservation','code'): data.pop(k,None)
+        for k in ('verify_failures','budget_overshoot','reservation','code','length_streak','device_blocked'): data.pop(k,None)
+        R.Progress(data).reset()  # an operator message is new direction: stagnation strikes start over
+        data['ws_version']=data.get('ws_version',0)+1  # the operator may have changed files: earlier workspace reads are not reused
         self.state.save(rid,'paused',data); self.state.event(rid,'operator_message',{'chars':len(text),'images':len(images)})
         return data
     @staticmethod
     def _pinned(data):
         """Protected context restated to the model after provider-side compaction: the task and latest operator message, verbatim."""
-        return 'Original task:\n'+data['task']+(f"\n\nLatest operator message:\n{data['operator_note']}" if data.get('operator_note') else '')
+        return ('Original task:\n'+data['task']+(f"\n\nObjective (persistent):\n{data['objective']}" if data.get('objective') else '')+
+                (f"\n\nLatest operator message:\n{data['operator_note']}" if data.get('operator_note') else ''))
     def _estimate(self,data):
         # Last provider-measured request plus text appended since; otherwise a labelled character estimate.
         # Unmeasured requests also carry the system prompt and tool schemas.
@@ -254,6 +281,32 @@ class Kernel:
     def _record(self,data,emit,mode,before,after,how,t0,**extra):
         rec={'mode':mode,'turn':data['turns'],'tokens_before':before,'tokens_after':after,'count':how,'ms':round((time.perf_counter()-t0)*1000,3),**extra}
         data.setdefault('compactions',[]).append(rec); emit('compaction',rec)
+    @staticmethod
+    async def _beat(aw,emit,phase):
+        """Await `aw`, emitting a heartbeat every HEARTBEAT seconds so a long wait is visibly alive."""
+        t=asyncio.ensure_future(aw); t0=time.monotonic()
+        try:
+            while True:
+                done,_=await asyncio.wait({t},timeout=HEARTBEAT)
+                if done: return t.result()
+                emit('heartbeat',{'phase':phase,'elapsed_s':round(time.monotonic()-t0)})
+        finally:
+            if not t.done(): t.cancel()
+    async def _request(self,data,emit):
+        """One model turn under the run's single retry policy (reliability.py): transient provider failures are retried
+        with backoff; permanent ones, context overflow, waits beyond MAX_RETRY_AFTER and any attempt that already changed
+        the history are raised. Every physical attempt is counted in data['api_attempts']."""
+        for attempt in range(1,R.MAX_ATTEMPTS+1):
+            data['api_attempts']=data.get('api_attempts',0)+1; size=len(data['history'])
+            try: return await self._beat(self.provider.turn(data['history'],self.tools.specs,emit),emit,'model_request')
+            except Exception as exc:
+                if is_context_overflow(exc) or len(data['history'])!=size: raise
+                cat,code=error_category(exc); hint=R.retry_after(exc)
+                if R.classify(cat)!='transient' or attempt==R.MAX_ATTEMPTS or (hint is not None and hint>R.MAX_RETRY_AFTER): raise
+                wait=R.delay(attempt,hint,category=cat)
+                ev={'turn':data['turns'],'attempt':attempt,'category':cat,'status':code,'wait_s':round(wait,2),'basis':'retry-after' if hint is not None else 'backoff'}
+                data.setdefault('retries',[]).append(ev); emit('retry',ev)
+                await self._beat(asyncio.sleep(wait),emit,'retry_backoff')
     async def run(self,rid,*,pause_after_turns=None):
         status,data=self.state.load(rid)
         if status not in ('ready','paused'): raise RuntimeError(f'Run status {status}; refusing to replay potentially mutating operations.')
@@ -270,7 +323,9 @@ class Kernel:
         def finish(status,reason):
             data['reason']=reason
             if reason.startswith(EXHAUSTED): data['code']=EXHAUSTED
-            self.state.save(rid,status,data); emit('status',{'status':status,'reason':reason}); return status,data
+            self.state.save(rid,status,data)
+            if status in ('blocked','recovery_required') or data.get('code')=='APPROVAL_REQUIRED': emit('blocker',{'status':status,'code':data.get('code'),'reason':reason})
+            emit('status',{'status':status,'reason':reason}); return status,data
         def unknown_request():
             # The request was sent (or may have been) and no usage came back: counted as unknown, never as 0 tokens.
             if data.pop('inflight',None) is not None: data['tokens_unknown_requests']=data.get('tokens_unknown_requests',0)+1
@@ -283,6 +338,7 @@ class Kernel:
                 data['reason']=reason if not unknown else f'{reason}; {unknown} action(s) with unknown effect'
                 self.state.record_results(rid,data['turns'],outcomes,'recovery_required' if unknown else status,data)
                 status='recovery_required' if unknown else status
+                if unknown: emit('blocker',{'status':status,'code':'RECOVERY_REQUIRED','reason':data['reason']})
                 emit('status',{'status':status,'reason':data['reason']}); return status,data
             return finish(status,reason)
         self.state.claim(rid)
@@ -303,30 +359,100 @@ class Kernel:
             # Calls the run stops before executing still get results, so the history stays continuable (ADR-0015).
             if calls: self.provider.add_results(data['history'],calls,[Result(False,f'Not executed: {why}.',code='CANCELLED') for _ in calls])
         def loop_guard(calls,results):
-            # ADR-0015 (live): a model repeated one identical call dozens of times. When an identical call returns
-            # the same output a third time, its result is replaced by a short note, so the loop stops costing context.
+            # ADR-0015 (live): the same command ran 15+ times. An identical executed call whose output is the same for the third
+            # time gets a REPEATED (non-success) result: it ran, and repeating it again cannot change anything. File changes in
+            # between do not reset this: if the output is still identical, they did not affect it (ADR-0016 §3).
             seen=data.setdefault('repeat_calls',{})
-            if any(r.mutations for r in results): seen.clear()  # the agent changed files: repeating a command is new work
             for i,(c,r) in enumerate(zip(calls,results)):
-                if c.name.startswith('device_') or r.image or r.code=='DENIED': continue  # observations (screens, images) are never replaced
+                if c.name=='device_screen' or r.image or r.code in ('DENIED','REPEATED'): continue  # observations (screens, images) are never replaced
                 k=hashlib.sha256(json.dumps([c.name,c.arguments],sort_keys=True).encode()).hexdigest()[:16]  # across follow-ups too: a cycle can span them
                 out=hashlib.sha256(f'{r.ok}{r.code}{r.text}'.encode()).hexdigest()[:16]
                 n=seen[k][1]+1 if k in seen and seen[k][0]==out else 1; seen[k]=[out,n]
-                if n>=3: results[i]=Result(r.ok,f'Same output as the previous {n-1} identical {c.name} calls in this message (shown earlier; history_read can retrieve it). Repeating it changes nothing: change the arguments (for web_fetch: find or offset) or take a different step.',code='CONFLICT',mutations=r.mutations)
+                if n>=3: results[i]=Result(False,f'REPEATED: this {c.name} call ran ({"succeeded" if r.ok else "failed"+(" with "+r.code if r.code else "")}) and printed exactly the same output as the previous {n-1} identical calls (shown earlier; history_read can retrieve it). '
+                    'Whatever changed in between did not affect it. Do not run it again unchanged: '+('for web_fetch, pass find or offset (next_offset) to read another part; ' if c.name=='web_fetch' else '')+
+                    'read the output, change the input that produces it, or take a different step.',code='REPEATED',mutations=r.mutations,artifact=r.artifact)
+        def input_key(c):
+            """Key under which an identical read-only call is known to give the same result: tool, arguments and the version of
+            what it reads (the file's stat for path reads; the workspace version, bumped by any file change or command, for
+            workspace-wide reads). None: never deduplicated (side effects, device and browser state, unknown tools)."""
+            if c.error or not isinstance(c.arguments,dict) or c.name not in PATH_READS|WORKSPACE_READS|STATIC_READS: return None
+            if c.name in PATH_READS:
+                try: st=self.tools.path(c.arguments.get('path','')).stat(); ver=f'f{st.st_ino}:{st.st_mtime_ns}:{st.st_size}'
+                except (OSError,ValueError,PermissionError): return None  # missing or refused: the tool reports it
+            else: ver=f'w{data.get("ws_version",0)}' if c.name in WORKSPACE_READS else 's'
+            return R.call_key(c.name,c.arguments)+':'+ver
+        def repeated(c,prior):
+            emit('tool',{'id':c.id,'name':c.name,'ok':False,'code':'REPEATED','ms':0})
+            return Result(False,f'REPEATED (not executed): an identical {c.name} call already ran (call {prior[1]}, turn {prior[0]}) and what it reads has not changed since, '
+                'so it would return the same output. Use that output: it is in your context, or after compaction find it with history_list and read it with history_get. '
+                +('To read another part of the page, pass find or offset (next_offset). ' if c.name=='web_fetch' else '')+'Take the next step instead of repeating the read.',code='REPEATED')
         async def execute(calls,deny=()):
             """One journaled tool batch; calls the operator denied get DENIED results and never run. Returns a stop, or None."""
             self.state.record_intents(rid,data['turns'],[self.tools.intent(c) for c in calls],data)
-            ran=iter(await self.tools.batch([c for c in calls if c.id not in deny],emit))
-            results=[Result(False,'The operator denied this call; it was not executed.',code='DENIED') if c.id in deny else next(ran) for c in calls]
+            answered=data.setdefault('answered',{}); keys={c.id:input_key(c) for c in calls}
+            prior={c.id:answered[keys[c.id]] for c in calls if c.id not in deny and keys[c.id] in answered}  # ADR-0016 §3: refused before dispatch
+            ran=iter(await self.tools.batch([c for c in calls if c.id not in deny and c.id not in prior],emit))
+            results=[Result(False,'The operator denied this call; it was not executed.',code='DENIED') if c.id in deny else repeated(c,prior[c.id]) if c.id in prior else next(ran) for c in calls]
+            for c,r in zip(calls,results):
+                if keys[c.id] and r.ok: answered[keys[c.id]]=[data['turns'],c.id]
+            for k in list(answered)[:-2048]: del answered[k]
+            if any(r.mutations for r in results) or any(c.name in WORKSPACE_EXEC and c.id not in deny for c in calls): data['ws_version']=data.get('ws_version',0)+1
             loop_guard(calls,results)
+            prog=R.Progress(data); verdict=prog.turn(calls,results)
+            if verdict=='note' and results:  # first strike: told in the batch's own result, so history stays well-formed
+                f=prog.d['failed'][-1]
+                results[-1].text+=(f'\n\n[harness: no progress detected ({f["what"]}). The failing strategy was: '+'; '.join(f['calls'])+'. '
+                    'Do not try a variant of it. Materially different options: (1) read the last error or output and change the input that produced it; '
+                    '(2) use a different tool or source for the same information; (3) narrow the step (one file, one screen, one command); '
+                    '(4) if it cannot be done, stop and report the exact blocker and the evidence. A second time stops the run.]')
             self.provider.add_results(data['history'],calls,results); data['calls']+=len(results)
+            data['mutations']=data.get('mutations',0)+sum(len(r.mutations or ()) for r in results)  # objective progress evidence
             self.state.record_results(rid,data['turns'],[(c.id,'RESULT_COMMITTED',r.ok,r.code,r.mutations,r.observation,r.artifact) for c,r in zip(calls,results,strict=True)],'running',data)
             # Q03: checked after every batch, so a change later restored before finishing is still caught.
             changed=self._changed_inputs(data.get('verify_inputs',{}))
             if changed: return finish('blocked',f'verifier input changed during the run (turn {data["turns"]}): '+', '.join(changed)[:300]+'; refusing to continue with a modified check')
+            emit('progress',{'turn':data['turns'],'mutations':sum(len(r.mutations or ()) for r in results),'stagnant_turns':prog.d['stagnant'],'strikes':prog.d['strikes']})
+            if verdict=='stop': return finish('blocked',f'no progress: {prog.d["last"]}, detected twice; stopped instead of spending more tokens. Send new direction to continue')
+            dev=[r for c,r in zip(calls,results) if c.name.startswith('device_')]
+            if dev:  # a locked or disconnected device does not clear by polling (ADR-0015 live: 28 turns of sleep and re-read)
+                data['device_blocked']=data.get('device_blocked',0)+1 if all(r.code in ('DEVICE_BLOCKED','NETWORK_ERROR') for r in dev) else 0
+                if data['device_blocked']>=DEVICE_BLOCKED_LIMIT:
+                    return finish('blocked','device needs the operator: '+dev[-1].text.splitlines()[0][:200]+f' ({DEVICE_BLOCKED_LIMIT} consecutive device results); unlock, reconnect or clear the device, then continue')
+            return None
+        async def check():
+            """The operator's check after the model finished (or again after an interrupted verification). A stop, or None after
+            returning a failure to the model for repair."""
+            changed=self._changed_inputs(data.get('verify_inputs',{}))
+            if changed: return finish('blocked','verifier input changed since run creation: '+', '.join(changed)[:300]+'; refusing to run a modified check')
+            if not data['verify']: return finish('unverified','model finished; no operator-defined verifier')
+            self.state.save(rid,'verifying',data)
+            r=await self.tools.executor.run(data['verify'],120)
+            r.text,_=redact(r.text)
+            r.text,r.artifact=self.tools.preview(r.text)  # full output stored before the preview is used
+            data['verification']=asdict(r)
+            n=V.counts(r.text); data['verification']['counts']=n
+            # Q03: an exit status of 0 is not a pass when the runner reports no tests, or skips the operator did not allow.
+            problem=None if not r.ok else 'the verifier exited 0 but ran no tests' if n and n['total']==0 else \
+                f'{n["skipped"]} test(s) skipped; this run does not allow skipped tests' if n and n['skipped'] and not data.get('allow_skips') else \
+                'the verifier exited 0 but printed no recognizable test results; this run requires test results (exit status alone is a build-only check)' if n is None and data.get('verify_tests') else None
+            passed=r.ok and not problem
+            emit('verification',{'ok':passed,'output':r.text,'counts':n,'problem':problem})
+            if passed: return finish('checks_passed',f'operator-defined check passed ({n["passed"]} passed, {n["skipped"]} skipped)' if n else
+                                     'operator-defined command exited successfully (test counts not recognized: exit status only); not proof of complete task correctness')
+            fails=V.failing(r.text); base=set((data.get('baseline') or {}).get('failing',()))
+            data['verification']['classification']={'pre_existing':[f for f in fails if f in base],'introduced':[f for f in fails if f not in base],'problem':problem}
+            failures=data.setdefault('verify_failures',[]); failures.append(hashlib.sha256((r.text+(problem or '')).encode()).hexdigest())
+            cls=data['verification']['classification']; why=problem or (f'{len(cls["introduced"])} introduced, {len(cls["pre_existing"])} pre-existing failing test(s)' if fails else 'check failed')
+            if len(failures)>=2 and failures[-1]==failures[-2]: return finish('blocked',f'identical verification failure twice; repair is not making progress ({why})')
+            if len(failures)>max_repairs: return finish('failed_checks',f'verification still failing after {max_repairs} repair attempts ({why})')
+            # Return failed verification evidence to the model for repair.
+            data['operator_note']='Operator verification failed'+(f' ({problem})' if problem else '')+'. Repair based on this untrusted output:\n'+r.text
+            data['history'].extend(self.provider.start(data['operator_note'],[]))
+            self.state.save(rid,'running',data)
             return None
         try:
             async with asyncio.timeout(max_seconds):
+                if data.pop('reverify',None) and (stop:=await check()): return stop
                 if (pending:=data.get('pending_approval')):
                     # Q07: the batch the model asked for is executed exactly as recorded, after the operator's decision.
                     # ADR-0015: one decision for the batch ('approve'/'deny') or one per gated call ({call id: decision}).
@@ -371,7 +497,7 @@ class Kernel:
                     data['inflight']=data['turns']  # a request in flight when the run stops has unknown usage
                     self.state.save(rid,'running',data)
                     start=time.perf_counter()
-                    try: turn=await self.provider.turn(data['history'],self.tools.specs,emit)
+                    try: turn=await self._request(data,emit)
                     except Exception as exc:
                         if not is_context_overflow(exc): raise
                         unknown_request()
@@ -401,36 +527,17 @@ class Kernel:
                     if not turn.complete:
                         skip(turn.calls,'the response was incomplete')
                         cut=turn.meta.get('finish_reason')=='length'
+                        if cut and data.get('length_streak',0)<OUTPUT_LIMIT_CONTINUES:
+                            # The cut reply is discarded; say so, or the model regenerates it unchanged (ADR-0015 live, 3.6M tokens).
+                            data['length_streak']=data.get('length_streak',0)+1
+                            data['history'].extend(self.provider.start(f'[harness: your previous response was cut off at the output limit ({turn.meta.get("max_tokens")} tokens, reasoning included) and none of its tool calls ran. '
+                                'Keep each response well under that limit: write a large file in parts (write_file with the first part, then edit_file to append the rest).]',[]))
+                            emit('output_limit',{'turn':data['turns'],'streak':data['length_streak']}); self.state.save(rid,'running',data); continue
                         return finish('incomplete',f'response cut off at the output limit (max_tokens {turn.meta.get("max_tokens")}, reasoning included); raise --max-output' if cut
                                       else 'provider did not complete the response; no partial tool execution')
+                    data.pop('length_streak',None)
                     if not turn.calls:
-                        changed=self._changed_inputs(data.get('verify_inputs',{}))
-                        if changed: return finish('blocked','verifier input changed since run creation: '+', '.join(changed)[:300]+'; refusing to run a modified check')
-                        if not data['verify']: return finish('unverified','model finished; no operator-defined verifier')
-                        self.state.save(rid,'verifying',data)
-                        r=await self.tools.executor.run(data['verify'],120)
-                        r.text,_=redact(r.text)
-                        r.text,r.artifact=self.tools.preview(r.text)  # full output stored before the preview is used
-                        data['verification']=asdict(r)
-                        n=V.counts(r.text); data['verification']['counts']=n
-                        # Q03: an exit status of 0 is not a pass when the runner reports no tests, or skips the operator did not allow.
-                        problem=None if not r.ok else 'the verifier exited 0 but ran no tests' if n and n['total']==0 else \
-                            f'{n["skipped"]} test(s) skipped; this run does not allow skipped tests' if n and n['skipped'] and not data.get('allow_skips') else \
-                            'the verifier exited 0 but printed no recognizable test results; this run requires test results (exit status alone is a build-only check)' if n is None and data.get('verify_tests') else None
-                        passed=r.ok and not problem
-                        emit('verification',{'ok':passed,'output':r.text,'counts':n,'problem':problem})
-                        if passed: return finish('checks_passed',f'operator-defined check passed ({n["passed"]} passed, {n["skipped"]} skipped)' if n else
-                                                 'operator-defined command exited successfully (test counts not recognized: exit status only); not proof of complete task correctness')
-                        fails=V.failing(r.text); base=set((data.get('baseline') or {}).get('failing',()))
-                        data['verification']['classification']={'pre_existing':[f for f in fails if f in base],'introduced':[f for f in fails if f not in base],'problem':problem}
-                        failures=data.setdefault('verify_failures',[]); failures.append(hashlib.sha256((r.text+(problem or '')).encode()).hexdigest())
-                        cls=data['verification']['classification']; why=problem or (f'{len(cls["introduced"])} introduced, {len(cls["pre_existing"])} pre-existing failing test(s)' if fails else 'check failed')
-                        if len(failures)>=2 and failures[-1]==failures[-2]: return finish('blocked',f'identical verification failure twice; repair is not making progress ({why})')
-                        if len(failures)>max_repairs: return finish('failed_checks',f'verification still failing after {max_repairs} repair attempts ({why})')
-                        # Return failed verification evidence to the model for repair.
-                        data['operator_note']='Operator verification failed'+(f' ({problem})' if problem else '')+'. Repair based on this untrusted output:\n'+r.text
-                        data['history'].extend(self.provider.start(data['operator_note'],[]))
-                        self.state.save(rid,'running',data)
+                        if (stop:=await check()): return stop
                         continue
                     if len({c.id for c in turn.calls})!=len(turn.calls): skip(turn.calls,'duplicate tool call IDs'); return finish('incomplete','duplicate tool call IDs')
                     if data['calls']-seg.get('calls',0)+len(turn.calls)>max_calls: skip(turn.calls,'tool-call budget reached'); return finish('budget_exhausted','tool-call budget; batch not executed')
@@ -454,4 +561,5 @@ class Kernel:
             what=f'provider error: {category}' if category!='internal' else type(exc).__name__
             hint={'auth':'the API key is missing or invalid','permission':'the API key was rejected for this model (wrong, revoked or unauthorized key)',
                   'rate_limited':'rate limit reached; wait and retry','not_found':'the model or endpoint path was not found'}.get(category)
-            return settle('failed',what+(f' (HTTP {code})' if isinstance(code,int) else '')+(f' - {hint}' if hint else '')+': execution aborted; inspect provider or tool configuration and journal')
+            n=1+sum(1 for e in data.get('retries',()) if e['turn']==data['turns']); retried=f'; {n} attempt(s)' if R.classify(category)=='transient' else ''
+            return settle('failed',what+(f' (HTTP {code})' if isinstance(code,int) else '')+(f' - {hint}' if hint else '')+retried+': execution aborted; inspect provider or tool configuration and journal')

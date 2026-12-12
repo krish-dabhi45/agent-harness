@@ -24,6 +24,7 @@ signatures = [
 web = [
     "mcp==2.3.0",
 ]
+lint = ["ruff==0.8.6", "mypy==1.14.1"]
 [project.scripts]
 agent-harness = "agent_harness.cli:main"
 agent-harness-ide = "agent_harness.ide:main"
@@ -32,3 +33,11 @@ where = ["src"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 markers = ["live: real provider API calls; opt-in via AGENT_HARNESS_LIVE=1"]
+
+[tool.ruff]
+target-version = "py312"
+[tool.ruff.lint]
+# House style (see any module): several statements per line, inline imports, named lambdas, short loop names.
+ignore = ["E701", "E702", "E401", "E731", "E741"]
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E402"]  # tests extend sys.path before importing helpers

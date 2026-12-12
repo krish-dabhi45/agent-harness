@@ -1,5 +1,0 @@
-Linux 7.0.0-44-generic x86_64; Python 3.12.16 (uv .venv); bundled pip: pip-26.2.2-py3-none-any.whl
-node v22.21.1; npm 10.9.4; bubblewrap 0.11.1
-independent validator: /usr/bin/python3 3.14.4 Pillow 12.1.1
-agent runtime has no PIL/cv2: True
-network: no internet access used; all registries/origins are 127.0.0.1 test servers
