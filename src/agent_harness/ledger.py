@@ -41,7 +41,7 @@ def check(root):
                 if not p.is_file(): demoted.append((e['test_id'], f'evidence missing: {ev}')); st = 'UNVERIFIED'; break
                 d, want = _recorded(root, p, cache)
                 if want and hashlib.sha256(p.read_bytes()).hexdigest() != want:
-                    altered.append((e['test_id'], f'evidence differs from {d.relative_to(root)}/SHA256SUMS: {p.relative_to(d).as_posix()}')); st = 'UNVERIFIED'; break
+                    altered.append((e['test_id'], f'evidence differs from {d.relative_to(root).as_posix()}/SHA256SUMS: {p.relative_to(d).as_posix()}')); st = 'UNVERIFIED'; break
                 m = _member(p, ref[1], bundles) if len(ref) > 1 and p.suffix == '.json' else None
                 if m == 'missing': demoted.append((e['test_id'], f'evidence missing: {ev}')); st = 'UNVERIFIED'; break
                 if m == 'altered': altered.append((e['test_id'], f'bundle member differs from its recorded digest: {ev}')); st = 'UNVERIFIED'; break

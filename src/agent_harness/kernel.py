@@ -2,7 +2,7 @@ import asyncio, email.utils, hashlib, json, random, re, time, uuid
 from dataclasses import asdict
 from pathlib import Path
 from .types import Call, Result, redact
-from .providers import ANTHROPIC_COMPACT_MIN, SYSTEM, breakdown, error_category, is_context_overflow, _total
+from .providers import ANTHROPIC_COMPACT_MIN, SYSTEM, breakdown, error_category, is_context_overflow, is_image_refused, _total
 from . import verify as V
 from . import objective
 
@@ -577,6 +577,7 @@ class Kernel:
             what=f'provider error: {category}' if category!='internal' else type(exc).__name__
             hint={'auth':'the API key is missing or invalid','permission':'the API key was rejected for this model (wrong, revoked or unauthorized key)',
                   'rate_limited':'rate limit reached; wait and retry','not_found':'the model or endpoint path was not found'}.get(category)
+            if is_image_refused(exc): hint='the endpoint refused image input for this model; start the run with --max-images 0'
             n=1+sum(1 for e in data.get('retries',()) if e['turn']==data['turns']); retried=f'; {n} attempt(s)' if classify(category)=='transient' else ''
             return settle('failed',what+(f' (HTTP {code})' if isinstance(code,int) else '')+(f' - {hint}' if hint else '')+retried+': execution aborted; inspect provider or tool configuration and journal')
 

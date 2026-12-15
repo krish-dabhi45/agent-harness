@@ -559,6 +559,14 @@ def test_overflow_detection_is_specific():
     assert not is_context_overflow(overflow('Invalid schema for function read_file'))
     assert not is_context_overflow(ValueError('maximum context length'))  # only SDK errors
 
+def test_a_refused_image_names_the_way_out():
+    """ADR-0018 live: nemotron-3-ultra on NVIDIA answered an image part with 400 'Received multimodal data but multimodal
+    processing is not enabled', streamed as a bare APIError; the run said only 'execution aborted'."""
+    import openai
+    from agent_harness.providers import is_image_refused
+    e = openai.APIError('Received multimodal data but multimodal processing is not enabled. Use --enable-multimodal flag to enable multimodal processing.', request=None, body=None)
+    assert is_image_refused(e) and not is_image_refused(overflow()) and not is_image_refused(ValueError('multimodal'))
+
 def test_prune_policies_by_provider_format():
     r=OpenAIProvider('m',client=object()); h=r.start('task',[])
     h+= [{'type':'reasoning','encrypted_content':'opaque'},{'type':'function_call','call_id':'a','name':'n','arguments':'{}'}]
@@ -783,13 +791,13 @@ def test_q08_manifest_ownership_comes_from_git_history(tmp_path):
     from agent_harness.ledger import check
     git = lambda *a: subprocess.run(['git', '-C', str(tmp_path), '-c', 'user.email=t@e', '-c', 'user.name=t', *a], check=True, capture_output=True)
     for d in ('a', 'b'):
-        ev = tmp_path/'docs'/'evidence'/d; ev.mkdir(parents=True); (ev/'r.txt').write_text('ok\n'); (ev/'SHA256SUMS').write_text(f'{sha(b"ok" + bytes([10]))}  r.txt\n')
+        ev = tmp_path/'docs'/'evidence'/d; ev.mkdir(parents=True); (ev/'r.txt').write_bytes(b'ok\n'); (ev/'SHA256SUMS').write_text(f'{sha(b"ok" + bytes([10]))}  r.txt\n')
     (tmp_path/'docs'/'requirement-ledger.json').write_text(json.dumps([{'test_id':d,'status':'PASSED','evidence_ids':[f'docs/evidence/{d}/r.txt']} for d in ('a','b')]))
     assert set(check(tmp_path)['manifests'].values()) == {'unknown (no git repository)'}
     git('init', '-q'); git('add', 'docs/evidence/a'); git('commit', '-qm', 'a')
     r = check(tmp_path)
     assert r['manifests'] == {'docs/evidence/a/SHA256SUMS': 'committed', 'docs/evidence/b/SHA256SUMS': 'untracked'} and 'not committed' in r['release']
-    (tmp_path/'docs'/'evidence'/'a'/'r.txt').write_text('edited\n'); (tmp_path/'docs'/'evidence'/'a'/'SHA256SUMS').write_text(f'{sha(b"edited" + bytes([10]))}  r.txt\n')
+    (tmp_path/'docs'/'evidence'/'a'/'r.txt').write_bytes(b'edited\n'); (tmp_path/'docs'/'evidence'/'a'/'SHA256SUMS').write_text(f'{sha(b"edited" + bytes([10]))}  r.txt\n')
     r = check(tmp_path)
     assert r['altered'] == [] and r['manifests']['docs/evidence/a/SHA256SUMS'] == 'modified since commit', 'a coordinated edit is now visible'
 

@@ -229,8 +229,8 @@ def test_design_gate_through_the_cli_refuses_unproven_prototypes_and_operator_by
     with journaled device captures is tested on the Service: tests/test_core.py.)"""
     ws, state = tmp_path/'ws', tmp_path/'state'; ws.mkdir(); fx = Path(__file__).parent/'fixtures'/'expense'
     w = lambda i, path, text: {'calls': [{'id': f'c{i}', 'name': 'write_file', 'arguments': {'path': path, 'content': text, 'expected_sha256': 'absent'}}]}
-    (tmp_path/'m.json').write_text(json.dumps([w(1, 'PRD-1.md', (fx/'PRD-1.md').read_text()), w(2, 'PRD-2.md', (fx/'PRD-2.md').read_text()),
-        w(3, 'DESIGN.md', (fx/'DESIGN.md').read_text()), w(4, 'app/lib/main.dart', 'void main() {}\n'), w(5, 'proto/app.apk', 'PK'),
+    (tmp_path/'m.json').write_text(json.dumps([w(1, 'PRD-1.md', (fx/'PRD-1.md').read_text(encoding='utf-8')), w(2, 'PRD-2.md', (fx/'PRD-2.md').read_text(encoding='utf-8')),
+        w(3, 'DESIGN.md', (fx/'DESIGN.md').read_text(encoding='utf-8')), w(4, 'app/lib/main.dart', 'void main() {}\n'), w(5, 'proto/app.apk', 'PK'),
         w(6, 'proto/screens/SCR-01.png', 'not a capture'), {'text': 'prototype done, all screens captured'}, {'text': 'done, it is ready'}, w(7, 'x.txt', 'never\n')]))
     env = {**{k: v for k, v in os.environ.items() if not k.startswith(('OPENAI', 'ANTHROPIC', 'PYTHONPATH'))}, 'PYTHONPATH': str(SRC),
            'AGENT_HARNESS_FIXTURE_PROVIDER': '1', 'AGENT_HARNESS_LOCK_DIR': str(tmp_path/'locks')}

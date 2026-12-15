@@ -58,6 +58,13 @@ SYSTEM = """You are a general-purpose software engineering agent. Work in the pr
 OVERFLOW = re.compile(r'context[_\s]*(?:length|window|limit)|maximum context|too many tokens|prompt is too long|input is too long'
     r'|exceeds? (?:the )?(?:model\'?s? )?(?:maximum|max|context)|reduce the length of the messages', re.I)
 
+IMAGES_REFUSED = re.compile(r'multimodal|image[_ ]?(?:input|url|content)s? (?:is |are )?not (?:supported|enabled|allowed)|does not support images?|vision', re.I)
+
+def is_image_refused(exc):
+    """ADR-0018 (live, nemotron-3-ultra on NVIDIA): a text-only model's endpoint rejects image parts with a 400 that the
+    stream reports as a bare APIError. Message is inspected, never stored."""
+    return type(exc).__module__.split('.')[0] in ('openai', 'anthropic', 'httpx') and bool(IMAGES_REFUSED.search(str(getattr(exc, 'message', '') or exc)))
+
 def is_context_overflow(exc):
     """True for an SDK error saying the request exceeds the model's context. Message is inspected, never stored."""
     status = getattr(exc, 'status_code', None)

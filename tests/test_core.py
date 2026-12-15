@@ -1520,9 +1520,9 @@ def _gate_ws(tmp_path):
     import hashlib
     from agent_harness import design as D
     ws = tmp_path/'gate'; (ws/'app'/'lib').mkdir(parents=True); (ws/'proto').mkdir()
-    for f in ('PRD-1.md', 'PRD-2.md'): (ws/f).write_text((EXPENSE/f).read_text())
-    design = (EXPENSE/'DESIGN.md').read_text().replace('{assets}', '- none: an expense ledger needs no imagery; category glyphs come from the platform icon set')
-    (ws/'DESIGN.md').write_text(design)
+    for f in ('PRD-1.md', 'PRD-2.md'): (ws/f).write_text((EXPENSE/f).read_text(encoding='utf-8'), encoding='utf-8')
+    design = (EXPENSE/'DESIGN.md').read_text(encoding='utf-8').replace('{assets}', '- none: an expense ledger needs no imagery; category glyphs come from the platform icon set')
+    (ws/'DESIGN.md').write_text(design, encoding='utf-8')
     (ws/'app'/'lib'/'theme.dart').write_text('\n'.join(f'final {t.replace("-", "_")} = [Color(0xFF{v["light"][1:]}), Color(0xFF{v["dark"][1:]})];' for t, v in D.tokens(design).items()))
     (ws/'app'/'lib'/'main.dart').write_text('void main() {}  // PROTOTYPE: fixture expenses\n'); (ws/'proto'/'app.apk').write_bytes(b'PK apk v1')
     build = hashlib.sha256(b'PK apk v1').hexdigest()
@@ -1564,10 +1564,10 @@ def test_the_prototype_stops_for_an_operator_decision_bound_to_the_exact_revisio
     assert '1 unresolved objective layout finding(s), independent review: none recorded' in o['stop_reason'] and rep['design_contract'] == 'PASS' and rep['screens'] == 4
     assert O.gate(data)[:2] == ('blocked', 'the prototype awaits the operator\'s design decision; no request is sent before it'), 'no request is sent while awaiting the decision'
     sub = o['gate']['submitted']['id']
-    (ws/'PRD-2.md').write_text((EXPENSE/'PRD-2.md').read_text() + '\n')
+    (ws/'PRD-2.md').write_text((EXPENSE/'PRD-2.md').read_text(encoding='utf-8') + '\n', encoding='utf-8')
     try: O.design_decision(o, ws, 'approve'); raise AssertionError('approved a revision that was not the one submitted')
     except ValueError as e: assert 'changed after submission (prd2)' in str(e)
-    (ws/'PRD-2.md').write_text((EXPENSE/'PRD-2.md').read_text())
+    (ws/'PRD-2.md').write_text((EXPENSE/'PRD-2.md').read_text(encoding='utf-8'), encoding='utf-8')
     try: O.design_decision(o, ws, 'reject'); raise AssertionError('reject without a note')
     except ValueError: pass
     text = O.design_decision(o, ws, 'revise', 'bottom bar must sit in the safe area')

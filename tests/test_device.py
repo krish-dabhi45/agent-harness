@@ -724,8 +724,8 @@ def test_scrolling_content_and_changing_labels_do_not_create_new_states():
 
 # ADR-0018: a non-Bible product (an expense tracker, tests/fixtures/expense) so the contract is tested on the PRD pair's ids
 EXP = Path(__file__).parent/'fixtures'/'expense'
-EXP_PRD1, EXP_PRD2 = (EXP/'PRD-1.md').read_text(), (EXP/'PRD-2.md').read_text()
-def expense_design(asset_rows): return (EXP/'DESIGN.md').read_text().replace('{assets}', asset_rows)
+EXP_PRD1, EXP_PRD2 = (EXP/'PRD-1.md').read_text(encoding='utf-8'), (EXP/'PRD-2.md').read_text(encoding='utf-8')
+def expense_design(asset_rows): return (EXP/'DESIGN.md').read_text(encoding='utf-8').replace('{assets}', asset_rows)
 ROWS = {t: (v['light'], v['dark']) for t, v in D.tokens(expense_design('')).items()}
 
 def test_design_contract_gate_recomputes_claims_instead_of_trusting_them(tmp_path):
@@ -766,7 +766,7 @@ def test_design_contract_gate_recomputes_claims_instead_of_trusting_them(tmp_pat
     # required checks that did not run never pass; unusable inputs block; the CLI exit code says which
     assert D.contract(good, EXP_PRD1, EXP_PRD2)['classification'] == 'PARTIAL'
     assert D.contract(good, EXP_PRD1, '# PRD-2\n')['classification'] == 'BLOCKED'
-    for f, t in (('d.md', good), ('p1.md', EXP_PRD1), ('p2.md', EXP_PRD2)): (tmp_path/f).write_text(t)
+    for f, t in (('d.md', good), ('p1.md', EXP_PRD1), ('p2.md', EXP_PRD2)): (tmp_path/f).write_text(t, encoding='utf-8')
     run = lambda *x: subprocess.run([sys.executable, '-m', 'agent_harness.design', str(tmp_path/'d.md'), '--prd1', str(tmp_path/'p1.md'), '--prd2', str(tmp_path/'p2.md'), *x],
                                     capture_output=True, text=True, env={**os.environ, 'PYTHONPATH': str(Path(D.__file__).parents[1])})
     assert run().returncode == 2 and run('--src', str(lib), '--root', str(app)).returncode == 1
