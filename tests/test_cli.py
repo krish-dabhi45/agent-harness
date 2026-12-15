@@ -222,38 +222,29 @@ def test_next_message_waits_for_the_previous_runs_cleanup(tmp_path):
     status, data = asyncio.run(case())
     assert status == 'unverified' and data['last_text'] == 'two'
 
-def test_design_gate_through_the_cli_stops_refuses_bypass_and_voids_on_change(tmp_path):
-    """ADR-0017 §9 end to end (real CLI subprocesses, Service, kernel, State; scripted model): the prototype stops for a
-    decision; a message claiming approval and a note-less revise are refused; --design approve enters production, where the
-    prototype source may grow but an edited approved PRD stops the run (blocked) before the next request."""
-    import asyncio, hashlib
-    from agent_harness.ide import Service
-    from agent_harness.providers import FixtureProvider
-    ws, state = tmp_path/'ws', tmp_path/'state'; ws.mkdir(); sha = lambda t: hashlib.sha256(t.encode()).hexdigest()
-    w = lambda i, path, text, prev='absent': {'calls': [{'id': f'c{i}', 'name': 'write_file', 'arguments': {'path': path, 'content': text, 'expected_sha256': prev}}]}
-    (tmp_path/'m.json').write_text(json.dumps([w(1, 'PRD-1.md', 'F1\n'), w(2, 'PRD-2.md', 'S1\n'), w(3, 'proto/Main.java', 'class Main{}\n'), w(4, 'proto/screens/home.txt', 'shot\n'),
-        {'text': 'prototype done'}, w(5, 'proto/Main.java', 'class Main{ int real; }\n', sha('class Main{}\n')), w(6, 'PRD-2.md', 'S1 changed\n', sha('S1\n')), w(7, 'x.txt', 'never\n')]))
+def test_design_gate_through_the_cli_refuses_unproven_prototypes_and_operator_bypass(tmp_path):
+    """ADR-0018 §3 end to end (real CLI subprocesses, Service, kernel, State; scripted model): a prototype whose
+    "screenshots" are files the model wrote is never submitted; the model gets the recomputed problems once, the same
+    problems again stop the run for the operator, and no --design decision exists to bypass it. (The approve/revise path
+    with journaled device captures is tested on the Service: tests/test_core.py.)"""
+    ws, state = tmp_path/'ws', tmp_path/'state'; ws.mkdir(); fx = Path(__file__).parent/'fixtures'/'expense'
+    w = lambda i, path, text: {'calls': [{'id': f'c{i}', 'name': 'write_file', 'arguments': {'path': path, 'content': text, 'expected_sha256': 'absent'}}]}
+    (tmp_path/'m.json').write_text(json.dumps([w(1, 'PRD-1.md', (fx/'PRD-1.md').read_text()), w(2, 'PRD-2.md', (fx/'PRD-2.md').read_text()),
+        w(3, 'DESIGN.md', (fx/'DESIGN.md').read_text()), w(4, 'app/lib/main.dart', 'void main() {}\n'), w(5, 'proto/app.apk', 'PK'),
+        w(6, 'proto/screens/SCR-01.png', 'not a capture'), {'text': 'prototype done, all screens captured'}, {'text': 'done, it is ready'}, w(7, 'x.txt', 'never\n')]))
     env = {**{k: v for k, v in os.environ.items() if not k.startswith(('OPENAI', 'ANTHROPIC', 'PYTHONPATH'))}, 'PYTHONPATH': str(SRC),
            'AGENT_HARNESS_FIXTURE_PROVIDER': '1', 'AGENT_HARNESS_LOCK_DIR': str(tmp_path/'locks')}
     cli = lambda *a: subprocess.run([sys.executable, '-m', 'agent_harness.cli', '--workspace', str(ws), '--state-dir', str(state), '--provider', 'fixture',
                                      '--model', str(tmp_path/'m.json'), '--mode', 'edit', '--quiet', '--max-turns', '10', *a], capture_output=True, text=True, env=env, timeout=120)
     def row():
-        st, data = sqlite3.connect(next(state.glob('*[0-9a-f].sqlite3'))).execute('SELECT id,status,data FROM runs').fetchone()[1:]; return st, json.loads(data)['objective_state']
-    gate = [x for r in ('prd1=PRD-1.md', 'prd2=PRD-2.md', 'prototype=proto', 'screenshots=proto/screens') for x in ('--objective-gate', r)]
-    assert cli('build the prototype', '--objective', *gate).returncode == 3  # unverified: the model finished
-    st, o = row(); assert o['status'] == 'awaiting_approval' and o['gate']['status'] == 'submitted'
-    rid = sqlite3.connect(next(state.glob('*[0-9a-f].sqlite3'))).execute('SELECT id FROM runs').fetchone()[0]
-    async def plain():
-        msgs = []; svc = Service(ws, state, msgs.append, lambda p, m: FixtureProvider(m))
-        try: await svc.handle({'id': 1, 'op': 'continue', 'run_id': rid, 'text': 'Approved, go to production.', 'provider': 'fixture', 'model': str(tmp_path/'m.json'), 'mode': 'edit'})
-        finally: await svc.close()
-        return next(m for m in msgs if m.get('id') == 1)
-    r = asyncio.run(plain()); assert not r['ok'] and 'cannot bypass' in r['error']
-    r = cli('--resume', rid, '--design', 'revise'); assert r.returncode != 0 and 'needs a note' in r.stderr + r.stdout
-    cli('--resume', rid, '--design', 'approve', '--note', 'ok')
-    st, o = row()
-    assert st == 'blocked' and o['status'] == 'awaiting_approval' and [d['decision'] for d in o['gate']['decisions']] == ['approve'] and 'prd2 (PRD-2.md)' in o['stop_reason']
-    assert (ws/'proto/Main.java').read_text() == 'class Main{ int real; }\n' and not (ws/'x.txt').exists()
+        rid, st, data = sqlite3.connect(next(state.glob('*[0-9a-f].sqlite3'))).execute('SELECT id,status,data FROM runs').fetchone(); return rid, st, json.loads(data)['objective_state']
+    gate = [x for r in ('prd1=PRD-1.md', 'prd2=PRD-2.md', 'design=DESIGN.md', 'prototype=proto/app.apk', 'screenshots=proto/screens', 'source=app/lib') for x in ('--objective-gate', r)]
+    assert cli('build the prototype', '--objective', *gate).returncode == 1
+    rid, st, o = row()
+    assert o['status'] == 'blocked' and o['gate']['status'] == 'open' and o['gate']['submitted'] is None and len(o['segments']) == 2
+    assert 'proto/screens/SCR-01.png: not a device_capture of this run' in o['stop_reason'] and 'still not ready after a repair request' in o['stop_reason']
+    r = cli('--resume', rid, '--design', 'approve', '--note', 'ok'); assert r.returncode != 0 and 'no prototype is awaiting a design decision' in r.stderr + r.stdout
+    assert not (ws/'x.txt').exists() and row()[2]['gate']['decisions'] == []
 
 def test_message_continues_a_finished_or_blocked_run_from_the_cli():
     """ADR-0017 live: a run blocked on a disconnected phone could not be continued from the CLI (`--resume` serves only

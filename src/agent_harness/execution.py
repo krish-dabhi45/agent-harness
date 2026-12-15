@@ -16,8 +16,11 @@ def lock_exclusive(fd):
     """Non-blocking exclusive lock held until fd closes; BlockingIOError if another process holds it."""
     if WINDOWS:
         import msvcrt
+        # a byte far past any content: locking byte 0 made the holder record unreadable to the process it refused
+        os.lseek(fd,1<<30,0)
         try: msvcrt.locking(fd,msvcrt.LK_NBLCK,1)
         except OSError: raise BlockingIOError from None
+        finally: os.lseek(fd,0,0)
     else:
         import fcntl
         fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)

@@ -828,6 +828,7 @@ def test_progressive_loading_scoped_resources_and_no_escalation(tmp_path):
         r = await call('skill_load', name='mobile-design')
         assert r.ok and 'Guidance only' in r.text and 'unavailable): Bash(rm:*)' in r.text and 'more characters: skill_load offset=20000' in r.text
         r2 = await call('skill_load', name='mobile-design', offset=20000); assert r2.ok and 'more characters' not in r2.text
+        assert r.observation['kind'] == 'skill_load' and r.observation['digest'].startswith('tree:') and r2.observation['offset'] == 20000  # ADR-0018 §6: journaled revision
         r = await call('skill_read', name='mobile-design', path='references/checklist.md'); assert r.ok and '48 dp touch targets' in r.text
         for bad in ('../mobile-design/SKILL.md', '/etc/passwd', 'references/../../x', 'nothing.md'):
             r = await call('skill_read', name='mobile-design', path=bad); assert not r.ok and r.code in ('DENIED', 'INVALID_ARGUMENT'), bad

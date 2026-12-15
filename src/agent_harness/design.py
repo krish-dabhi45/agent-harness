@@ -5,7 +5,7 @@ The output feeds the PRD's "Screen design" section, so a builder knows each scre
 Exact colours are deliberately not reported: the redesign defines its own palette (prd.SOURCE_LOOK rejects hex values).
 Measurements are geometry, never style: corner radius, elevation and typeface cannot be read from the tree and are
 reported as not observed. Only standard-library code is used: the agent runtime ships no imaging library."""
-import colorsys, re, struct, zlib
+import colorsys, hashlib, re, struct, zlib
 from pathlib import Path
 from collections import Counter
 
@@ -136,6 +136,41 @@ def layout(comps, display):
     return {'width_dp': W, 'height_dp': round(display['height_px'] * 160 / display['density_dpi']),
             'side_margin_dp': margins.most_common(1)[0][0] if margins else None, 'gaps_dp': sorted(set(gaps))[:6]}
 
+def screen_checks(elements, env, min_dp=48):
+    """ADR-0018 §7/§8 objective layout checks of one captured screen, in dp from the device's own density and system bar
+    frames: [{'check', 'severity', 'element', 'detail'}]. min_dp: the platform's touch-target minimum (Android 48 dp)."""
+    if not env or not env.get('density_dpi'): return None
+    k, W = 160 / env['density_dpi'], env.get('width_px') or 10**9
+    bars = [b for b in (env.get('bars_px') or {}).values() if b]
+    out, inside = [], lambda c, o: c is not o and c['bounds'][0] >= o['bounds'][0] and c['bounds'][1] >= o['bounds'][1] and c['bounds'][2] <= o['bounds'][2] and c['bounds'][3] <= o['bounds'][3]
+    def add(check, sev, e, detail): out.append({'check': check, 'severity': sev, 'element': (label(e) or e.get('rid') or e['cls'])[:60], 'detail': detail})
+    for e in elements:
+        l, t, r, b = e['bounds']; w, h = round((r - l) * k), round((b - t) * k)
+        if 'clickable' in e['flags']:
+            if min(w, h) < min_dp: add('touch-target', 'major', e, f'{w}x{h} dp, needs {min_dp}x{min_dp}')
+            if not label(e) and not any(label(c) for c in elements if inside(c, e)): add('label', 'major', e, 'tappable element with no text or accessibility label')
+            if 'covered' in e['flags']: add('overlap', 'major', e, f'covered by {e.get("covered_by")!s:.40}')
+        if (label(e) or 'clickable' in e['flags']) and (r - l) * (b - t) < 0.5 * W * (env.get('height_px') or 10**9):
+            for bl, bt, br, bb in bars:
+                if l < br and r > bl and t < bb and b > bt: add('insets', 'major', e, 'drawn under a system bar')
+        if r > W + 1: add('clipping', 'minor', e, f'extends {round((r - W) * k)} dp past the screen edge')
+    return out
+
+def drift(png_a, png_b, top=0, bottom=0, cols=8, rows=16, limit=40):
+    """ADR-0018 §9: coarse visual difference of two screenshots of the same screen/state: the share of grid cells (content area
+    between the system bars, px) whose mean colour moved more than `limit` (RGB distance). Text and data changes move cells
+    little; a changed composition, palette or asset moves many."""
+    def grid(png):
+        w, h, px = png_rgb(png, step=4); per = (w + 3) // 4
+        cells = {}
+        for i, p in enumerate(px):
+            x, y = (i % per) * 4, (i // per) * 4
+            if top <= y < h - bottom: cells.setdefault((x * cols // w, (y - top) * rows // max(1, h - top - bottom)), []).append(p)
+        return {c: tuple(sum(v[j] for v in ps) / len(ps) for j in range(3)) for c, ps in cells.items()}
+    a, b = grid(png_a), grid(png_b)
+    moved = [c for c in a if c in b and sum((x - y) ** 2 for x, y in zip(a[c], b[c])) ** 0.5 > limit]
+    return round(len(moved) / max(1, len(a)), 3)
+
 def signature(comps): return {(c['kind'], c['labels'][0] if c['labels'] else '') for c in comps if c['kind'] not in ('scrolling region', 'text')}
 
 def distinct(variants, limit=6):
@@ -147,10 +182,17 @@ def distinct(variants, limit=6):
         if len(kept) == limit: break
     return kept
 
-# ── design-contract gate (pipeline stages 3-6: screen states, direction, tokens, implementation) ──
+# ── design-contract gate (pipeline stages 3-6: screen states, direction, tokens, assets, implementation) ──
 # Every check recomputes or cross-references; nothing the model wrote about its own design is trusted. Result shape is the
 # tests/live_cli.py `accept` contract, so failures go back to the model as a repair request (refine on failure).
+# ADR-0018: DESIGN.md sections are found by heading name (numbering is free) and cite the PRD pair's own ids (R-nn, SCR-nn,
+# BG-nn, prd.check_pair): one requirement identity from synthesis to acceptance. A filled section proves presence, never quality.
 REQUIRED_TOKENS = ('bg', 'surface', 'surface-alt', 'ink', 'ink-muted', 'brand', 'on-brand', 'accent', 'success', 'danger', 'outline')
+VISUAL_LANGUAGE = ('personality', 'colour', 'typography', 'iconography', 'imagery', 'composition', 'density', 'feedback', 'motion')
+ASSET_SOURCES = ('icon-library:', 'platform-symbol', 'original-vector', 'native-drawing', 'user-provided', 'licensed:', 'generated:')
+ASSET_FILE_FREE = ('icon-library:', 'platform-symbol', 'native-drawing')  # drawn by code or a bundled library: no file of its own
+MAX_ASSET_BYTES = 1_000_000  # shortcut: one raster/vector size cap for phone assets; per-density limits when a target needs them
+UNSAFE_SVG = re.compile(r'<script|<foreignObject|<!ENTITY|\son\w+\s*=|(?:xlink:)?href\s*=\s*["\'](?!#)|url\(\s*["\']?(?:https?:|//|file:)', re.I)
 TEXT_PAIRS = [(t, b) for t in ('ink', 'ink-muted') for b in ('bg', 'surface', 'surface-alt')] + [('on-brand', 'brand')]  # WCAG 1.4.3: 4.5:1
 UI_PAIRS = [(t, 'surface') for t in ('brand', 'accent', 'success', 'danger')]  # WCAG 1.4.11: 3:1; outline too when used for icons/borders
 HEX = re.compile(r'#[0-9A-Fa-f]{6}\b')
@@ -164,50 +206,134 @@ def contrast(a, b):
     hi, lo = sorted((lum(a), lum(b)), reverse=True)
     return (hi + 0.05) / (lo + 0.05)
 
-def section(md, n):
-    """Body of the `## n.` section of DESIGN.md ('' when absent)."""
-    m = re.search(rf'^## {n}\..*?$(.*?)(?=^## |\Z)', md, re.M | re.S); return m.group(1) if m else ''
+def section(md, *names):
+    """Body of the first `## ` section whose title (after an optional `n.` number) starts with one of names ('' when absent)."""
+    alt = '|'.join(re.escape(n) for n in names)
+    m = re.search(rf'^## +(?:\d+\.\s*)?(?:{alt})\b.*?$(.*?)(?=^## |\Z)', md, re.M | re.S | re.I); return m.group(1) if m else ''
 
 def tokens(md):
-    """{token: {'light': hex, 'dark': hex, 'row': text}} from the §2 table: the first two hex values of a row are light, dark."""
+    """{token: {'light': hex, 'dark': hex, 'row': text}} from the Tokens table: the first two hex values of a row are light, dark."""
     out = {}
-    for row in section(md, 2).splitlines():
+    for row in section(md, 'Tokens', 'Colour tokens', 'Color tokens').splitlines():
         cells = [c.strip().strip('`') for c in row.strip().strip('|').split('|')]
         hexes = HEX.findall(row)
         if row.lstrip().startswith('|') and len(hexes) >= 2: out[cells[0].replace('_', '-')] = {'light': hexes[0].upper(), 'dark': hexes[1].upper(), 'row': row}
     return out
 
-def contract(design_md, task_md, prd_md, res_dir=None, src_dir=None):
-    """{'criteria': {id: {'ok', 'error'?}}, 'all_passed', 'not_checked', 'classification'} for DESIGN.md and, when given, the code."""
+def image_size(raw):
+    """(format, width, height) of a PNG, JPEG, GIF or WebP from its header, or None when it is not a decodable image."""
+    if raw[:8] == b'\x89PNG\r\n\x1a\n' and len(raw) > 24: return 'png', *struct.unpack('>II', raw[16:24])
+    if raw[:6] in (b'GIF87a', b'GIF89a') and len(raw) > 10: return 'gif', *struct.unpack('<HH', raw[6:10])
+    if raw[:4] == b'RIFF' and raw[8:12] == b'WEBP' and len(raw) > 30:
+        k = raw[12:16]
+        if k == b'VP8 ': return 'webp', *(v & 0x3fff for v in struct.unpack('<HH', raw[26:30]))
+        if k == b'VP8L': b = int.from_bytes(raw[21:25], 'little'); return 'webp', (b & 0x3fff) + 1, ((b >> 14) & 0x3fff) + 1
+        if k == b'VP8X': return 'webp', int.from_bytes(raw[24:27], 'little') + 1, int.from_bytes(raw[27:30], 'little') + 1
+    if raw[:2] == b'\xff\xd8':
+        i = 2
+        while i + 9 < len(raw) and raw[i] == 0xFF:
+            mk, n = raw[i+1], struct.unpack('>H', raw[i+2:i+4])[0]
+            if 0xC0 <= mk <= 0xCF and mk not in (0xC4, 0xC8, 0xCC): h, w = struct.unpack('>HH', raw[i+5:i+9]); return 'jpeg', w, h
+            i += 2 + n
+    return None
+
+def _rows(body, first):
+    """Table rows of a section whose first cell matches `first`: lists of stripped cells."""
+    return [cells for row in body.splitlines() if row.lstrip().startswith('|')
+            for cells in [[c.strip().strip('`') for c in row.strip().strip('|').split('|')]] if re.fullmatch(first, cells[0])]
+
+def assets(design_md, root, src_dir, screens):
+    """Problems with the Assets section: every asset record is complete, cites real screens, comes from an allowed source with a
+    licence, and a bundled file exists, matches its recorded SHA-256, decodes (raster) or is safe (SVG), and is referenced by code."""
+    body = section(design_md, 'Assets', 'Visual assets')
+    if not body.strip(): return ['DESIGN.md has no "## Assets" section (list each asset, or "- none: <why this product needs no imagery or custom icons>")']
+    rows, bad = _rows(body, r'A-\d{2,}'), []
+    if not rows and not re.search(r'^\s*[-*]\s+none:\s*\S.{10,}', body, re.M | re.I): return ['Assets: no "| A-nn | purpose | placement | format | source | licence | path | sha256 | theme | a11y |" row and no "- none: <reason>" line']
+    code = [f for f in Path(src_dir).rglob('*') if f.is_file() and f.suffix in ('.dart', '.kt', '.java', '.xml', '.yaml', '.swift', '.json')] if src_dir else []
+    text = '\n'.join(f.read_text(encoding='utf-8', errors='replace') for f in code if f.stat().st_size < 2_000_000)
+    for c in rows:
+        if len(c) < 10 or any(not x for x in c[:10]): bad.append(f'{c[0]}: needs all ten fields (id, purpose, placement, format, source, licence, path, sha256, theme, a11y); "-" for none'); continue
+        aid, _, place, fmt, src, lic, path, sha, _, _ = c[:10]
+        bad += [f'{aid}: placement cites {s}, which PRD-2 does not have' for s in re.findall(r'SCR-\d{2,}', place) if s not in screens]
+        if not re.search(r'SCR-\d{2,}|BG-\d{2,}|launcher|store', place, re.I): bad.append(f'{aid}: placement names no PRD-2 screen (SCR-nn)')
+        if not src.lower().startswith(ASSET_SOURCES): bad.append(f'{aid}: source "{src}" is not one of {", ".join(ASSET_SOURCES)}'); continue
+        if src.lower().startswith('generated:'): bad.append(f'{aid}: generated imagery needs an authorized image-generation capability; this harness grants none (image input is not generation)')
+        if lic.lower() in ('-', 'unknown', 'n/a', 'none'): bad.append(f'{aid}: licence "{lic}" is not a licence; record the actual terms')
+        if path == '-':
+            if not src.lower().startswith(ASSET_FILE_FREE): bad.append(f'{aid}: a {src} asset needs its bundled file path')
+            continue
+        if root is None: continue  # file checks need the app directory; the caller reports them as not checked
+        f = Path(root)/path
+        if not f.is_file(): bad.append(f'{aid}: {path} does not exist'); continue
+        raw = f.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != sha.lower(): bad.append(f'{aid}: {path} sha256 is {hashlib.sha256(raw).hexdigest()[:12]}…, DESIGN.md records {sha[:12]}…')
+        if len(raw) > MAX_ASSET_BYTES: bad.append(f'{aid}: {path} is {len(raw)} bytes (limit {MAX_ASSET_BYTES}); optimize it')
+        if f.suffix.lower() == '.svg' or fmt.lower() == 'svg':
+            if (u := UNSAFE_SVG.search(raw.decode('utf-8', 'replace'))): bad.append(f'{aid}: {path} has unsafe or external SVG content ({u.group(0)[:30]!r})')
+        elif f.suffix.lower() not in ('.xml', '.ttf', '.otf'):
+            if not (sz := image_size(raw)): bad.append(f'{aid}: {path} does not decode as PNG, JPEG, GIF or WebP')
+            elif sz[0] != fmt.lower().replace('jpg', 'jpeg'): bad.append(f'{aid}: {path} is {sz[0]}, DESIGN.md says {fmt}')
+            elif min(sz[1:]) < 1: bad.append(f'{aid}: {path} has no pixels')
+        if src_dir and f.stem not in text: bad.append(f'{aid}: no source or resource file references {f.name}; an asset that is never loaded does not render')
+    return bad
+
+def flutter_colours(src_dir):
+    """#RRGGBB values written as Flutter Color(0xAARRGGBB) literals in the Dart sources."""
+    return {('#' + m.upper()) for f in Path(src_dir).rglob('*.dart') for m in re.findall(r'0x[0-9A-Fa-f]{2}([0-9A-Fa-f]{6})\b', f.read_text(encoding='utf-8', errors='replace'))}
+
+THEME_FILE = re.compile(r'theme|token|colou?rs?|palette', re.I)  # the one place colour literals belong
+
+def contract(design_md, prd1_md, prd2_md, res_dir=None, src_dir=None, root=None):
+    """ADR-0018 design contract against the PRD pair and, when given, the code: {'criteria': {id: {'ok', 'error'?}}, 'not_checked',
+    'classification': PASS | FAILED | PARTIAL | BLOCKED, 'all_passed'}. A required check that did not run never passes:
+    PARTIAL when no check failed but some were not executed; BLOCKED when the inputs are unusable."""
+    from .prd import REQ, SCREEN, _sections
+    a, b = _sections(prd1_md), _sections(prd2_md)
+    reqs = {m.group(1): m.group(3) for line in a.get('Requirements', ()) if (m := REQ.match(line))}
+    screens = {m.group(1) for line in b.get('Screen inventory', ()) if (m := SCREEN.match(line))}
+    bg = {m.group(1) for line in b.get('Background behaviour', ()) if (m := re.match(r'^\s*-\s+(BG-\d{2,})\s+·', line))}
+    blocked = [x for x, ok in (('DESIGN.md is empty', design_md.strip()), ('PRD-1 defines no "- R-nn · …" requirement', reqs), ('PRD-2 defines no "- SCR-nn · …" screen', screens)) if not ok]
+    if blocked: return {'criteria': {}, 'not_checked': {}, 'blocked': blocked, 'classification': 'BLOCKED', 'all_passed': False}
     r, nc, tok = {}, {}, tokens(design_md)
     def check(cid, problems): r[cid] = {'ok': not problems, **({'error': 'AssertionError: ' + '; '.join(problems)} if problems else {})}
     # G1 every required token has a light and a dark value
-    check('G1-tokens', [f'token {t} has no light and dark hex in DESIGN.md §2' for t in REQUIRED_TOKENS if t not in tok])
+    check('G1-tokens', [f'token {t} has no light and dark hex in the DESIGN.md Tokens table' for t in REQUIRED_TOKENS if t not in tok])
     # G2 every contrast figure the document states is recomputed: a figure matching no plausible pair is invented
     bad = []
     for t, v in tok.items():
         claims = [float(x) for x in re.findall(r'(\d+(?:\.\d+)?):1', v['row'])]
         on = re.search(r'\bon ([a-z][\w-]*)', v['row']); against = [on.group(1)] if on and on.group(1) in tok else ['bg', 'surface']
         for claim, mode in zip(claims, ('light', 'dark')):
-            actual = {b: contrast(v[mode], tok[b][mode]) for b in against if b in tok}
-            if actual and all(abs(claim - a) > 0.15 for a in actual.values()):
-                bad.append(f'{t} ({mode}) states {claim}:1, computed ' + ', '.join(f'{a:.2f}:1 on {b}' for b, a in actual.items()))
+            actual = {x: contrast(v[mode], tok[x][mode]) for x in against if x in tok}
+            if actual and all(abs(claim - y) > 0.15 for y in actual.values()):
+                bad.append(f'{t} ({mode}) states {claim}:1, computed ' + ', '.join(f'{y:.2f}:1 on {x}' for x, y in actual.items()))
     check('G2-stated-contrast', bad)
     # G3 computed minimums for the pairs the components use, both themes
     outline_ui = 'outline' in tok and re.search(r'icon|border|stroke', HEX.sub('', tok['outline']['row']), re.I)
-    pairs = [(a, b, 4.5) for a, b in TEXT_PAIRS] + [(a, b, 3.0) for a, b in UI_PAIRS + ([('outline', 'surface')] if outline_ui else [])]
-    check('G3-contrast', [f'{a} on {b} ({m}) is {contrast(tok[a][m], tok[b][m]):.2f}:1, needs {need}:1' for a, b, need in pairs
-                          if a in tok and b in tok for m in ('light', 'dark') if contrast(tok[a][m], tok[b][m]) < need])
-    # G4 every reference screen the design cites exists in the PRD; every screen answers a D-id or states [decided]
-    known = set(re.findall(r'^### S\d+ .*? — (D\d+) \(state', prd_md, re.M))
-    screens = re.findall(r'^### (6\.\d+ [^\n]*)\n(.*?)(?=^### |^## |\Z)', section(design_md, 6) + '\n## ', re.M | re.S)
-    check('G4-traceability', [f'DESIGN.md cites {d}, which the PRD Screen design does not have' for d in sorted(set(re.findall(r'\bD\d{2}\b', design_md)) - known)]
-          + [f'screen "{h}" names no PRD D-id and no [decided] line' for h, body in screens if not re.search(r'\bD\d{2}\b|\[decided', h + body)]
-          + ([] if screens else ['DESIGN.md §6 has no "### 6.n" screen']))
-    # G5 every TASK requirement is mapped to a screen and component
-    ids = re.findall(r'^- \*\*(B\d+)\b', task_md, re.M); mapped = set(re.findall(r'^\|\s*(B\d+)\s*\|', section(design_md, 9), re.M))
-    check('G5-coverage', [f'TASK {i} is not in DESIGN.md §9 coverage' for i in ids if i not in mapped] + ([] if ids else ['TASK.md lists no "- **B<n>" requirement']))
-    # G6 the implementation's colour resources are the contract's tokens (Android values / values-night)
+    pairs = [(x, y, 4.5) for x, y in TEXT_PAIRS] + [(x, y, 3.0) for x, y in UI_PAIRS + ([('outline', 'surface')] if outline_ui else [])]
+    check('G3-contrast', [f'{x} on {y} ({m}) is {contrast(tok[x][m], tok[y][m]):.2f}:1, needs {need}:1' for x, y, need in pairs
+                          if x in tok and y in tok for m in ('light', 'dark') if contrast(tok[x][m], tok[y][m]) < need])
+    # G4 every PRD-2 screen has a design entry stating its visual hierarchy; every id the design cites exists in the PRD pair
+    body = section(design_md, 'Screens')
+    entries = dict(re.findall(r'^(?:###\s+|[-*]\s+)(SCR-\d{2,})\b(.*?)(?=^(?:###\s+|[-*]\s+)SCR-\d{2,}\b|\Z)', body, re.M | re.S))
+    check('G4-traceability', [f'DESIGN.md cites {x}, which PRD-1/PRD-2 do not define' for x in sorted(set(re.findall(r'\b(?:R|SCR|BG)-\d{2,}\b', design_md)) - set(reqs) - screens - bg)]
+          + [f'PRD-2 {s} has no entry in the DESIGN.md Screens section' for s in sorted(screens - set(entries))]
+          + [f'{s}: the screen entry states no "hierarchy:" (what the eye meets first, second, third, and why)' for s, t in sorted(entries.items()) if not re.search(r'hierarchy:\s*\S', t, re.I)])
+    # G5 every mandatory PRD-1 requirement is in the coverage section
+    cov = section(design_md, 'Coverage', 'Requirement coverage')
+    check('G5-coverage', [f'{x} (mandatory) is not in the DESIGN.md Coverage section' for x, need in reqs.items() if need == 'mandatory' and not re.search(rf'\b{x}\b', cov)])
+    # G8 a concrete visual language: every element named, none vague (presence only; quality is judged on rendered screens)
+    from .prd import VAGUE
+    vl = section(design_md, 'Visual language', 'Art direction', 'Creative direction')
+    lines = {k.lower().replace('color', 'colour'): v.strip() for k, v in re.findall(r'^\s*[-*]\s+\**([A-Za-z ]+?)\**\s*:\s*(.*)$', vl, re.M)}
+    check('G8-visual-language', [f'Visual language: no "- {k}: …" line' for k in VISUAL_LANGUAGE if not any(n.startswith(k) for n in lines)]
+          + [f'Visual language {k}: "{v[:60]}" is vague or too short to build from' for k, v in lines.items() if any(k.startswith(x) for x in VISUAL_LANGUAGE) and (len(v.split()) < 6 or VAGUE.search(v))])
+    # G9 asset records (path, sha256, source, licence, decoding, SVG safety, referenced by code)
+    root = root or (Path(src_dir).parent if src_dir else None)
+    check('G9-assets', assets(design_md, root, src_dir, screens))
+    if root is None and _rows(section(design_md, 'Assets', 'Visual assets'), r'A-\d{2,}'): nc['G9-asset-files'] = 'no app directory given: files, hashes and decoding not checked'
+    # G6 the implementation's colours are the contract's tokens (Android values / values-night, or Flutter Color literals)
+    dart = src_dir and any(Path(src_dir).rglob('*.dart'))
     if res_dir:
         bad = []
         for mode, sub in (('light', 'values'), ('dark', 'values-night')):
@@ -215,22 +341,29 @@ def contract(design_md, task_md, prd_md, res_dir=None, src_dir=None):
             have = {n.replace('_', '-'): h.upper() for n, h in re.findall(r'<color name="([\w]+)">\s*(#[0-9A-Fa-f]{6})\s*<', xml)}
             bad += [f'{sub}/colors.xml {t} is {have.get(t, "missing")}, DESIGN.md says {v[mode]}' for t, v in tok.items() if have.get(t) != v[mode]]
         check('G6-tokens-in-code', bad)
-    else: nc['G6-tokens-in-code'] = 'no resource directory given'
-    # G7 screens take colours only from resources: no colour literal in source code
+    elif dart:
+        have = flutter_colours(src_dir)
+        check('G6-tokens-in-code', [f'{t} ({m}) {v[m]} is not defined in the Dart theme (a seed colour alone does not implement the tokens)' for t, v in tok.items() for m in ('light', 'dark') if v[m] not in have])
+    else: nc['G6-tokens-in-code'] = 'no resource or Dart source directory given'
+    # G7 screens take colours only from the theme: no colour literal outside the theme/token file(s)
     if src_dir:
         lit = re.compile(r'"#[0-9A-Fa-f]{6,8}"|\b0x[fF]{2}[0-9A-Fa-f]{6}\b|Color\.(?:parseColor|rgb|argb)\(|Color\(0x')
-        check('G7-no-colour-literals', [f'{f.relative_to(src_dir)}:{i}: {m.group(0)}' for f in sorted(Path(src_dir).rglob('*')) if f.suffix in ('.java', '.kt', '.dart')
+        check('G7-no-colour-literals', [f'{f.relative_to(src_dir)}:{i}: {m.group(0)}' for f in sorted(Path(src_dir).rglob('*')) if f.suffix in ('.java', '.kt', '.dart') and not THEME_FILE.search(f.stem)
                                         for i, line in enumerate(f.read_text(encoding='utf-8', errors='replace').splitlines(), 1) if (m := lit.search(line))])
     else: nc['G7-no-colour-literals'] = 'no source directory given'
     ok = all(v['ok'] for v in r.values())
-    return {'criteria': r, 'all_passed': ok, 'not_checked': nc, 'classification': 'all_mandatory_verified' if ok and not nc else 'failed' if not ok else 'partial'}
+    cls = 'FAILED' if not ok else 'PARTIAL' if nc else 'PASS'
+    return {'criteria': r, 'not_checked': nc, 'classification': cls, 'all_passed': cls == 'PASS'}
+
+EXIT = {'PASS': 0, 'FAILED': 1, 'PARTIAL': 2, 'BLOCKED': 3}
 
 if __name__ == '__main__':
     import argparse, json
-    p = argparse.ArgumentParser(description='Design-contract gate: recompute DESIGN.md claims against TASK.md, PRD.md and the code')
-    p.add_argument('design'); p.add_argument('--task', required=True); p.add_argument('--prd', required=True)
-    p.add_argument('--res', help='Android res/ directory'); p.add_argument('--src', help='source directory'); p.add_argument('--out', help='write the result JSON here')
+    p = argparse.ArgumentParser(description='Design-contract gate: recompute DESIGN.md claims against PRD-1, PRD-2 and the code. Exit 0 PASS, 1 FAILED, 2 PARTIAL (a required check did not run), 3 BLOCKED')
+    p.add_argument('design'); p.add_argument('--prd1', required=True); p.add_argument('--prd2', required=True)
+    p.add_argument('--res', help='Android res/ directory'); p.add_argument('--src', help='source directory (lib/ for Flutter)')
+    p.add_argument('--root', help='directory asset paths are relative to (default: the parent of --src)'); p.add_argument('--out', help='write the result JSON here')
     a = p.parse_args(); rd = lambda f: Path(f).read_text(encoding='utf-8')
-    res = contract(rd(a.design), rd(a.task), rd(a.prd), a.res, a.src)
+    res = contract(rd(a.design), rd(a.prd1), rd(a.prd2), a.res, a.src, a.root)
     if a.out: Path(a.out).write_text(json.dumps(res, indent=1))
-    print(json.dumps(res, indent=1)); raise SystemExit(0 if res['all_passed'] else 1)
+    print(json.dumps(res, indent=1)); raise SystemExit(EXIT[res['classification']])

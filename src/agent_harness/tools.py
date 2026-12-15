@@ -568,11 +568,12 @@ class Tools:
         return Result(True,json.dumps({'kind':'browser_screenshot','bytes':len(png),'artifact':sha}),image={'mime':'image/png','data':base64.b64encode(png).decode()},artifact=sha)
     async def skill_load(self,name,offset=0):
         from .skills import SkillError
-        try: return Result(True,self.skills.load(name,set(self.entries),offset))
+        # ADR-0018 §6: which approved revision was read is journaled, so skill use can be tied to rendered outcomes later
+        try: return Result(True,self.skills.load(name,set(self.entries),offset),observation={'kind':'skill_load','name':name,'digest':self.skills.offered[name]['digest'],'offset':offset})
         except SkillError as e: return Result(False,str(e),code='DENIED')
     async def skill_read(self,name,path,offset=0):
         from .skills import SkillError
-        try: return Result(True,self.skills.read(name,path,offset))
+        try: return Result(True,self.skills.read(name,path,offset),observation={'kind':'skill_read','name':name,'path':path,'digest':self.skills.offered[name]['digest'],'offset':offset})
         except SkillError as e: return Result(False,str(e),code='DENIED')
     async def _dev(self):
         from .device import AndroidDevice
@@ -624,14 +625,25 @@ class Tools:
             o=await d.observe(True)
             if not d.in_app(o): return Result(False,f'{o["package"] or "a system window"} is in front, not {d.package}: nothing captured',code='DEVICE_BLOCKED' if o['package'] is None else 'CONFLICT')
             r=await self._mutate(self._write,path=path,content='',expected_sha256=expected_sha256,raw=o['png'])
-            if r.ok: r.text=f'captured observation {o["id"]} ({o["activity"]}) to {path}; '+r.text
+            if r.ok:
+                from .design import screen_checks
+                env=await d.environment() if hasattr(d,'environment') else getattr(d,'display',None)
+                found=screen_checks(o['elements'],env)
+                # ADR-0018 §3 provenance: these bytes are this device observation of this installed build, with its measured
+                # environment and objective layout results; the design gate trusts a screenshot only through this record
+                r.observation={'kind':'device_capture','path':path,'sha256':hashlib.sha256(o['png']).hexdigest(),'serial':d.serial,'device_build':getattr(d,'device_build',None),
+                               'observation':o['id'],'package':o['package'],'activity':o['activity'],'build':getattr(d,'installed_sha',None),'env':env,'findings':found,'ts':o.get('ts')}
+                r.text=f'captured observation {o["id"]} ({o["activity"]}) to {path}; '+r.text+(f'; {len(found)} objective layout finding(s): '+'; '.join(f'{f["check"]} {f["element"]!r} {f["detail"]}' for f in found[:6]) if found else '')
             return r
         return await self._device(go,app)
     async def device_clean_install(self,path,app=None): return await self.device_install(path,clean=True,app=app)
     async def device_install(self,path,clean=False,app=None):
         p=self.path(path)
         if not p.is_file() or p.suffix!='.apk' or p.stat().st_size>300_000_000: return Result(False,'path must be an .apk file in the workspace (at most 300 MB)',code='INVALID_ARGUMENT')
-        async def go(d): v=await d.install(p,clean); n=getattr(d,'signing_note',''); return Result(True,f'installed {path} ({", ".join(v)})'+(f'; {n}' if n else '')+'; launch it with device_launch')
+        async def go(d):
+            v=await d.install(p,clean); n=getattr(d,'signing_note',''); d.installed_sha=hashlib.sha256(p.read_bytes()).hexdigest()
+            return Result(True,f'installed {path} ({", ".join(v)})'+(f'; {n}' if n else '')+'; launch it with device_launch',
+                          observation={'kind':'device_install','path':path,'apk_sha256':d.installed_sha,'package':d.package,'serial':d.serial,'version':v})
         return await self._device(go,app)
     async def device_launch(self,restart=False,app=None):
         async def go(d): await d.launch(restart); return Result(True,f'launched {d.package}; observe the screen')

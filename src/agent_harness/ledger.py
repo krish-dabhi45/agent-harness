@@ -58,10 +58,10 @@ def ownership(root, files):
     """Q08: a SHA256SUMS edited together with its evidence is invisible to the digest check; only the version recorded
     in git history is owned. {manifest: committed | modified since commit | untracked | unknown (no git repository)}."""
     git = lambda *a: subprocess.run(['git', '-C', str(root), *a], capture_output=True, text=True)
-    if git('rev-parse', '--is-inside-work-tree').returncode != 0: return {str(f.relative_to(root)): 'unknown (no git repository)' for f in files}
+    if git('rev-parse', '--is-inside-work-tree').returncode != 0: return {f.relative_to(root).as_posix(): 'unknown (no git repository)' for f in files}
     out = {}
     for f in files:
-        rel = str(f.relative_to(root))
+        rel = f.relative_to(root).as_posix()  # one key on every OS (Windows CI saw docs\\evidence\\…)
         out[rel] = 'untracked' if git('ls-files', '--error-unmatch', rel).returncode else 'modified since commit' if git('diff', '--quiet', 'HEAD', '--', rel).returncode else 'committed'
     return out
 

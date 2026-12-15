@@ -2462,3 +2462,61 @@ The operator asked for no vague files and fewer modules, without changing what t
     each run's own copy.
   - `docs/evaluation/FREEZE.md`, because a ledger row cites it.
   - Test fixtures and the VS Code extension.
+
+### ADR-0018: visual design intelligence, native platform compliance and harness reliability (slice 1)
+
+Status: **in progress**. This slice corrects the design-contract integration, the prototype gate, capture/skill provenance and
+the Windows CI failures, and refines the three app skills, all verified offline. **No live inference ran; the application's
+visual quality has not been re-measured.** The sprint's success condition (demonstrated behaviour and measurably better
+application quality) is **not reached**. Date: 2026-12-15. Evidence: `docs/evidence/adr0018.json`.
+
+#### 1. Reconciliation
+
+- Working tree clean at `11f7fae4` (the audited checkpoint). Test baseline reproduced: **329 passed, 18 skipped**.
+- Ledger at start: 161 rows, 122 PASSED / 23 IN_PROGRESS / 5 BLOCKED / 4 NOT_STARTED / 7 SUPERSEDED (counts are not product
+  completion). After this slice: 177 rows, 129 / 26 / 6 / 9 / 7; `python -m agent_harness.ledger .` 0 demoted, 0 altered.
+- The ADR-0017 run (`ea78fc01`) sits at the design gate, submission `c3413d270bcab8b1`, no operator decision. Its outputs are
+  archived read-only at `~/agent-harness-runs/regression-baseline-adr0017-ea78fc01/` (25 285 files, `SHA256SUMS`).
+  The earlier 3/12 baseline (`regression-baseline-bible-v2-3of12`) is untouched.
+  Its gate predates the `design`/`source` roles: `--design approve` still works on it, but a reject/revise would come back
+  "not ready" (no `source` bound, `home.png`-style names, no capture provenance); a revised prototype needs a new run.
+- **Visual defects confirmed from source and screenshots** (`adr0018.json#visual-inspection.md`): the theme is
+  `ColorScheme.fromSeed` alone (none of the 11 DESIGN.md tokens in code, no dark theme, no fonts, no visual assets); Home is a
+  column of identical cards; the reader renders monospace although DIRECTIONS.md chose a serif reader; Pray and Quiz leave
+  two thirds of the screen empty.
+- **Root cause beyond the model:** the prototype run had **no skills offered** (its state directory had no `skills.json`;
+  `policy.skills` is null, 0 `skill_load`), and the design contract that should have caught the theme could not parse the
+  DESIGN.md the skill asked for (`adr0018.json#skills-offered.txt`, `#validator-baseline.json`).
+
+#### 2. Defects: baseline → correction → result → limits
+
+| Defect (reproduced) | Correction | Result | Limits |
+|---|---|---|---|
+| `design.contract` expected B-ids (TASK.md), D-ids and §2/§6/§9 numbering; on the real DESIGN.md it failed on format only | sections by name; ids from `prd.check_pair`'s R-nn/SCR-nn/BG-nn; per-screen `hierarchy:`; Visual language (G8); Assets (G9); Flutter tokens (G6) and literals outside the theme file (G7) | on the archived files it reports the real defects (seed-only theme, literal in `main.dart`, `R-04/05/06/07` shorthand, missing language/hierarchy/assets, outline 1.50:1) | presence and arithmetic only; quality is judged on captures |
+| required checks not run still gave `all_passed` | `PASS/FAILED/PARTIAL/BLOCKED`, exit 0/1/2/3; agent CLI exits on the objective outcome | a blocked objective no longer exits 3 "unverified" | — |
+| gate accepted any non-empty file set (a `.txt` "screenshot" passed) | `objective.readiness`: PRD pair, contract PASS against `source`, one journaled `device_capture` per PRD-2 state (`SCR-nn[-state].png`), captures from the bound APK, measured findings; findings and "independent review: none recorded" shown to the operator; same unmet readiness twice → blocked | CLI e2e: model-written PNG never submitted, `--design` refused | needs `source` and `design` bound (new required roles) |
+| screenshots carried no provenance | `device_capture` journals sha256, observation, installed APK hash, `environment()` (dpi, px, font scale, animator scale, night mode, a11y services, bar frames) and `screen_checks` findings; `device_install` journals the APK hash | environment probed on the physical CPH2471 | app findings on hardware not yet recorded (lock screen) |
+| production could silently drift from the approved UI | optional `verification` role: same-name production captures, grid colour drift > 0.25 stops for the operator; accepted drift bound to capture hashes | offline test | threshold uncalibrated on real screens; a coarse signal, not a design judgement |
+| skill use not auditable | `skill_load`/`skill_read` journal name, digest, path, offset; CLI prints offered skills or NONE | — | effect needs rendered evidence (§4) |
+| Windows CI: 12 failures (run 49460817307) | 7 test fixtures made byte/encoding exact, 2 POSIX-only assertions scoped; harness: `ledger.ownership` POSIX keys, Windows lock byte moved off the holder record, `device.build_tool` (aapt2.exe/d8.bat, numeric versions) | Linux 333 passed / 18 skipped; ruff, mypy clean | **not run on Windows** (push not authorized) |
+
+#### 3. Skills (edited in place, need re-approval)
+
+`android-app-build` 3.0.0: creative direction loads `frontend-design`, runs UI/UX Pro Max searches (or records that they
+were blocked) and **renders** 2-3 directions of Home and the most content-intensive screen as captures; DESIGN.md follows
+the validator's schema (visual language, tokens, per-screen hierarchy, assets with provenance and licence, explicit R-id
+coverage); generic patterns need a product reason; platform rules moved to `references/platform-android.md`,
+`platform-ios.md`, `flutter-theme.md`, `flutter-sandbox.md` (progressive disclosure). `app-design-review` 3.0.0: uses the
+harness-measured findings instead of a hardcoded density, adds asset/text-scale/platform checks, refuses to score without
+image input, separates self-check from independent review, findings carry screen/state, capture file and required repair.
+`app-audit` 1.1.0: reference ids stay evidence ids. Platform values are from the official sources named in the references,
+not re-fetched in this session.
+
+#### 4. Not done in this slice (open in the ledger)
+
+Live visual A/B (§13, `ADR18-VISUAL-AB`), Android runtime platform checks on a generated app, iOS (blocked: no macOS/Xcode),
+lifecycle boundaries from Claude Code/Codex (§10), live interruption/recovery tests (§11), the context benchmark (§12,
+`ADR17-CONTEXT-BENCH`), full delivery and a second application (§14), general-purpose live tasks and DEPS-PROJECT (§15), and
+the competitive evaluation (§16). An intermittent `PytestUnhandledThreadExceptionWarning` (3 of 6 full runs) came from a
+pre-existing race in `web.py` (the browser reader thread notified a closed event loop); it is now ignored there, which clean
+runs cannot prove.

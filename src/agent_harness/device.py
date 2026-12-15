@@ -167,6 +167,13 @@ def parse_focus(text):
     return (pkg, act.rsplit('.', 1)[-1]) if act else (None, pkg)  # no '/': a system window (e.g. NotificationShade)
 
 # ───────────── lease ─────────────
+def build_tool(name, sdk=None):
+    """[path] of the SDK build tool `name` in the newest build-tools version that has it (numeric order: 35.0.0 after 9.0.0),
+    with the platform's executable suffix (Windows: aapt2.exe, d8.bat)."""
+    ver = lambda p: tuple(int(x) if x.isdigit() else -1 for x in re.split(r'[.-]', p.parent.name))
+    found = [p for ext in ('', '.exe', '.bat') for p in Path(sdk or SDK).glob(f'build-tools/*/{name}{ext}') if p.is_file()]
+    return sorted(found, key=ver)[-1:]
+
 class Lease:
     """Exclusive, run-owned claim on one device serial. flock/msvcrt lock: released by the OS when the holder dies (no stale lease)."""
     def __init__(self, directory, serial, owner):
@@ -410,7 +417,7 @@ class AndroidDevice:
         """Install a build of the granted app only: the APK's package name (read with aapt2) must equal the grant's.
         Plain `adb install -r` (an update: app data kept): no runtime permissions granted (-g), no downgrade (-d), no test-only
         flag override. clean=True uninstalls first (app data LOST); only the operator-approved device_clean_install passes it."""
-        aapt2 = sorted(SDK.glob('build-tools/*/aapt2'))
+        aapt2 = build_tool('aapt2')
         if not aapt2: raise DeviceError('DEPENDENCY_MISSING', f'aapt2 not found under {SDK}/build-tools; cannot verify the APK before installing')
         p = await asyncio.create_subprocess_exec(str(aapt2[-1]), 'dump', 'packagename', str(apk), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         out, err = await asyncio.wait_for(p.communicate(), 60)
@@ -432,6 +439,19 @@ class AndroidDevice:
         self.app_version = re.findall(r'(versionCode=\S+|lastUpdateTime=[^\n]+)', await self._sh(f'dumpsys package {self.package}'))[:2]
         self.stats['actions'] += 1; self.last = None
         return self.app_version
+
+    async def environment(self):
+        """ADR-0018 §7: the rendering environment measured from the device (never assumed): display px and dpi, font scale,
+        animator scale (0 = reduce motion), night mode, enabled accessibility services and the system bar frames in px."""
+        out = await self._sh('settings get system font_scale; settings get global animator_duration_scale; cmd uimode night; '
+                             'settings get secure enabled_accessibility_services; dumpsys window displays | grep "InsetsSource type="', check=False)
+        lines = out.splitlines() + [''] * 4
+        num = lambda s: float(s) if re.fullmatch(r'\d+(?:\.\d+)?', s.strip()) else None
+        bars = {}
+        for kind, *b in re.findall(r'InsetsSource type=(?:ITYPE_)?(STATUS_BAR|NAVIGATION_BAR|statusBars|navigationBars)\S* frame=\[(\d+),(\d+)\]\[(\d+),(\d+)\] visible=true', out):
+            bars.setdefault('status' if kind.lower().startswith('status') else 'navigation', [int(v) for v in b])
+        return {**(self.display or {}), 'font_scale': num(lines[0]), 'animator_scale': num(lines[1]), 'night': (re.search(r'Night mode: (\w+)', lines[2]) or [None, None])[1],
+                'a11y_services': [s for s in lines[3].strip().split(':') if s and s != 'null'], 'bars_px': bars}
 
     async def screenshot(self): return await self._adb('exec-out', 'screencap', '-p', timeout=30)
 

@@ -3,7 +3,7 @@ name: app-audit
 description: Audit an authorized reference Android app with device_audit and judge the resulting PRD - coverage of every screen and state, the Screen design section, unknowns kept as unknowns, never a fact without device evidence. Load before calling device_audit.
 license: MIT (see ../LICENSE; adapted from app-factory app-dev-without-prd audit rules by Krish Dabhi, MIT)
 metadata:
-  version: 1.0.0
+  version: 1.1.0
 ---
 
 # Auditing a reference app
@@ -55,3 +55,9 @@ Reply with:
 - the path of the PRD artifact.
 
 Never describe a screen the audit did not reach.
+
+## 5. What the audit feeds
+
+The reference PRD's `S`, `E` and `D<nn>` ids are **evidence** ids. The target PRD-1 (`R-nn`) and PRD-2 (`SCR-nn`, `BG-nn`)
+cite them; they never become the target's own ids. The reference's measured tone, density and components inform what the
+product must do, not how ours looks: its colours, icons, illustrations and wording are never copied into DESIGN.md or the app.

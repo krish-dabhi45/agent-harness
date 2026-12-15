@@ -616,24 +616,24 @@ def call(t, name, **a): return go(t.invoke(Call('c', name, a)))
 # --- T01: multi-file patch manifest -------------------------------------------------------------------------------
 
 def test_t01_patch_is_all_or_nothing(tmp_path):
-    (tmp_path/'a.py').write_text('x = 1\n'); (tmp_path/'b.py').write_text('y = 2\n'); t = Tools(tmp_path, blobs=tmp_path.parent/'blobs')
+    (tmp_path/'a.py').write_bytes(b'x = 1\n'); (tmp_path/'b.py').write_bytes(b'y = 2\n'); t = Tools(tmp_path, blobs=tmp_path.parent/'blobs')
     try:
         ha, hb = sha(b'x = 1\n'), sha(b'y = 2\n')
         r = call(t, 'apply_patch', changes=[{'path':'a.py','expected_sha256':ha,'old_text':'x = 1','new_text':'x = 10'},
                                             {'path':'b.py','expected_sha256':'0'*64,'content':'y = 20\n'}, {'path':'c.py','expected_sha256':'absent','content':'z\n'}])
         assert not r.ok and r.code == 'CONFLICT' and 'Nothing was written' in r.text and r.mutations == []
-        assert (tmp_path/'a.py').read_text() == 'x = 1\n' and not (tmp_path/'c.py').exists(), 'a stale precondition anywhere writes nothing'
+        assert (tmp_path/'a.py').read_bytes() == b'x = 1\n' and not (tmp_path/'c.py').exists(), 'a stale precondition anywhere writes nothing'
         r = call(t, 'apply_patch', changes=[{'path':'a.py','expected_sha256':ha,'old_text':'x = 1','new_text':'x = 10'},
                                             {'path':'b.py','expected_sha256':hb,'content':'y = 20\n'}, {'path':'c.py','expected_sha256':'absent','content':'z\n'}])
-        assert r.ok and [m['path'] for m in r.mutations] == ['a.py','b.py','c.py'] and (tmp_path/'a.py').read_text() == 'x = 10\n'
+        assert r.ok and [m['path'] for m in r.mutations] == ['a.py','b.py','c.py'] and (tmp_path/'a.py').read_bytes() == b'x = 10\n'
         u = go(t.undo(r.mutations))  # owned-change rollback of the whole manifest (preimages from the blob store)
-        assert u.ok and (tmp_path/'a.py').read_text() == 'x = 1\n' and (tmp_path/'b.py').read_text() == 'y = 2\n' and not (tmp_path/'c.py').exists()
+        assert u.ok and (tmp_path/'a.py').read_bytes() == b'x = 1\n' and (tmp_path/'b.py').read_text() == 'y = 2\n' and not (tmp_path/'c.py').exists()
         assert call(t, 'apply_patch', changes=[{'path':'a.py','expected_sha256':ha,'content':'1'},{'path':'./a.py','expected_sha256':ha,'content':'2'}]).code == 'INVALID_ARGUMENT'
         assert call(t, 'apply_patch', changes=[{'path':'.env','expected_sha256':'absent','content':'K=1'}]).code == 'DENIED'
     finally: go(t.close())
 
 def test_t01_failure_during_writes_restores_written_files(tmp_path, monkeypatch):
-    (tmp_path/'a.py').write_text('a\n'); (tmp_path/'b.py').write_text('b\n'); t = Tools(tmp_path)
+    (tmp_path/'a.py').write_bytes(b'a\n'); (tmp_path/'b.py').write_bytes(b'b\n'); t = Tools(tmp_path)
     real, n = t._write, {'i': 0}
     def flaky(*a):
         n['i'] += 1
@@ -648,12 +648,12 @@ def test_t01_failure_during_writes_restores_written_files(tmp_path, monkeypatch)
     finally: go(t.close())
 
 def test_t01_interrupted_patch_is_reconciled_from_its_journaled_manifest(tmp_path):
-    (tmp_path/'a.py').write_text('a\n'); (tmp_path/'b.py').write_text('b\n'); t = Tools(tmp_path)
+    (tmp_path/'a.py').write_bytes(b'a\n'); (tmp_path/'b.py').write_bytes(b'b\n'); t = Tools(tmp_path)
     c = Call('p', 'apply_patch', {'changes':[{'path':'a.py','expected_sha256':sha(b'a\n'),'content':'A\n'},{'path':'b.py','expected_sha256':sha(b'b\n'),'content':'B\n'}]})
     i = t.intent(c); assert i['effect'] == 'file_patch' and len(json.loads(i['path'])) == 2
     assert t.reconcile(i) == 'NOT_APPLIED'
-    (tmp_path/'a.py').write_text('A\n'); assert t.reconcile(i) == 'UNKNOWN', 'a partial write is never guessed'
-    (tmp_path/'b.py').write_text('B\n'); assert t.reconcile(i) == 'APPLIED'
+    (tmp_path/'a.py').write_bytes(b'A\n'); assert t.reconcile(i) == 'UNKNOWN', 'a partial write is never guessed'
+    (tmp_path/'b.py').write_bytes(b'B\n'); assert t.reconcile(i) == 'APPLIED'
     go(t.close())
 
 # --- Q03: temporary tampering ---------------------------------------------------------------------------------------
@@ -878,7 +878,7 @@ def test_identical_commands_with_identical_output_are_marked_repeated_despite_un
     from agent_harness.tools import Tools
     from agent_harness.types import Call, Turn
     from test_core import Scripted
-    root = tmp_path/'ws'; root.mkdir(); (root/'a.txt').write_text('x\n')
+    root = tmp_path/'ws'; root.mkdir(); (root/'a.txt').write_bytes(b'x\n')
     cmd = lambda i: Turn([Call(f'c{i}', 'run_command', {'argv': [sys.executable, '-c', 'print(1)']})])
     h = hashlib.sha256(b'x\n').hexdigest()
     cat = lambda i: Turn([Call(f'k{i}', 'run_command', {'argv': [sys.executable, '-c', 'print(open("a.txt").read())']})])
