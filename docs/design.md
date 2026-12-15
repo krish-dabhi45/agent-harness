@@ -2143,3 +2143,322 @@ Not covered yet: a live provider fault (M2) and a real device disconnect on hard
   the history tools.
 - **Open:** a model that leaves the provided toolchain (here: an emulator inside the sandbox) is contained by the
   sandbox but is not detected as off-task. Its commands vary, so the cycle and stagnation detectors only catch it late.
+
+#### 3d. Design-contract gate between design and implementation (2026-12-12)
+
+Pipeline stages 1-2 (`device_audit`, `prd.check`) and 7-8 (`device_screen`, `acceptance_bible_v2.py` U1 + B-criteria, the
+`live_cli.py` accept/repair loop) were already deterministic. Stages 3-6 (screen states, direction, tokens and component
+contract, implementation) were checked only by the model that wrote them. Evidence: the bible-v2 run's DESIGN.md says
+"All contrast ratios computed per WCAG 2.1 formula"; none of its 20 stated figures matches the formula (surface on bg
+stated 12.6:1, computed 1.04:1), and `outline`, declared for icons and borders at 3.2:1, is 1.32:1 light / 1.71:1 dark.
+
+`python -m agent_harness.design DESIGN.md --task TASK.md --prd PRD.md [--res app/res] [--src app/src] [--out r.json]`
+recomputes instead of trusting. G1 required tokens (light + dark); G2 every stated contrast figure recomputed; G3 computed
+WCAG minimums (text 4.5:1, UI 3:1; `outline` only when its declared use names icons, borders or strokes); G4 every cited
+D-id exists in the PRD and every screen cites one or `[decided]`; G5 every TASK `B<n>` in the coverage table; G6 the
+Android colour resources equal the tokens; G7 no colour literal in source. The output is the accept-step contract, so a
+failure goes back to the model as a repair request. Without `--res`/`--src` the result is `partial`, never passed.
+Test: `test_device.py::test_design_contract_gate_recomputes_claims_instead_of_trusting_them`. On the bible-v2 workspace:
+G2 and G3 fail, G1 and G4-G7 pass. In that app `outline` is drawn only as dividers and the secondary-button stroke.
+
+Not checked by the gate (judgement, or better checked at runtime): typography, spacing rhythm, motion, originality, touch
+targets (U1 measures them on the device). Flutter colour tokens: G6 reads Android XML only.
+
+#### 3e. Two PRDs and a single-time onboarding, from the reference audit (2026-12-12)
+
+Operator direction: PRD-1 holds the functionality, PRD-2 the design (what each screen holds, navigation flow, the
+onboarding), and onboarding must be shown only once. Before this, the audit launched the reference app with its data
+kept, so an intro shown only on first launch was never observed; no PRD could state it.
+
+- **Audit (`--audit-first-launch`, operator only; the model's `device_audit` cannot clear data):** `pm clear`, cold launch,
+  tap the forward control (Continue, Next, Get started, Done; Skip last) until none is left, force-stop and relaunch with
+  the data kept, press Back there. Result: `once` (the relaunch opened the screen the intro led to), `no_intro`, `repeats`
+  or `unresolved`. Each page's texts and the tapped control's own label are stored at the time (pages of one intro share
+  a content-free state). On the CPH2471, adb `pm clear` is refused (ADR-0015); the audit then stops with that reason.
+- **PRD:** two new sections, `Onboarding` and `Navigation flow`. `run_audit` writes `PRD-1.md` (App, Feature inventory,
+  Functional requirements, Business rules, Data lifecycle, Exceptional states, Acceptance criteria, Traceability,
+  Unresolved behavior, Sources) and `PRD-2.md` (App, Onboarding, User journeys, Navigation flow, Screen specifications,
+  Screen design, Sources). `prd.check` validates the two together, because evidence ids are cited across both. Without the
+  flag, Onboarding states that first launch was not audited (`inaccessible`). Journeys now start where exploration
+  starts, not on an intro page; a journey reached only by a relaunch is no longer written as an empty line.
+- **Built app:** `docs/evaluation/onboarding_once.py SERIAL APK OUT --package P --home LABEL [--intro-required]`: fresh
+  install (uninstall + install, so it works where `pm clear` is refused), O1 first screen is an intro, O2 forward controls
+  reach home within 10 taps, O3 Back on home never shows the intro, O4/O5 two relaunches open home. Accept-step result.
+- **Tests (SIMULATION):** `test_device.py::test_first_launch_probe_records_a_single_time_intro_in_prd2`,
+  `::test_an_intro_that_comes_back_after_relaunch_is_reported_not_called_once`,
+  `::test_without_the_operator_flag_the_data_is_kept_and_onboarding_is_unknown`,
+  `::test_onboarding_once_check_passes_a_single_time_intro_and_names_each_defect` (passes a correct app; fails
+  O4+O5 for a forgotten flag, O3 for an intro left under home, O1 for a missing intro). Full suite 310 passed, 18 skipped.
+- **Known limit:** with an intro that repeats on every launch and pages sharing one layout, exploration cannot pass the
+  intro (content-free state identity marks "Next" done after one tap); the PRD then says so instead of listing journeys.
+- **Not run on hardware:** no device was attached on 2026-12-12.
+
+### ADR-0017: evidence-driven product synthesis, approved prototypes and controlled delivery
+
+Status: **in progress**. The execution-control, install-safety, approval-gate, PRD-pair and regression slices are
+implemented and tested offline. No live inference and no device work happened in this slice: no device was attached, and
+the live regression needs a token budget authorized for it (section 7). The product milestone (an application with approved
+original UI, working mandatory features, runtime evidence and controlled cost) is **not reached**.
+Date: 2026-12-14. Evidence: `docs/evidence/adr0017.json`.
+
+#### 1. Reconciliation
+
+- No harness, Gradle, Flutter or emulator process was running; nothing uncontrolled was stopped.
+- Working tree: 9 modified files and `docs/evaluation/onboarding_once.py` (untracked) from the 2026-12-12 sessions were kept.
+- Test baseline, from a snapshot taken before any ADR-0017 edit: **310 passed, 18 skipped** (the brief's 304/17 predates
+  ADR-0016 §3e). ruff 0.8.6 and mypy 1.14.1 (CI flags) are installed in the venv and both pass, so P0.2-LINT is no longer
+  blocked.
+- Ledger at start: 147 rows, 108 PASSED / 18 IN_PROGRESS / 11 BLOCKED / 10 NOT_STARTED. Stale rows are reconciled in the
+  ledger with the evidence named in each row (section 8).
+- M6 regression baseline, archived read-only (copied, not moved) at `~/agent-harness-runs/regression-baseline-bible-v2-3of12/`
+  with its own `SHA256SUMS` (230 files): the 3/12 APK (`f13bfe2a…`, also in `docs/evidence/adr0016/`), its two acceptance
+  screenshots, the workspace as the 3r repair round left it (its APK `44b7bbe2…` was never accepted), and run database
+  `bible-v2-state-3`. The exact source of the 3/12 APK was not kept separately before the repair round edited it; that
+  is stated, not reconstructed.
+- Root causes confirmed in the baseline: `build.sh` runs `rm -rf out` and then `keytool -genkeypair` into `out/`, so every
+  build has a new signing key; the bottom bar is laid out under the content (about y=866 of 1612); Home shows the
+  reference "Psalms 80:19" over John 3:10's text; QuizActivity crashed on open.
+
+#### 2. Execution control (directive §2)
+
+| Defect (evidence) | Change | Test |
+|---|---|---|
+| The objective's budget was checked only between segments; 3r gave each of 7 messages a fresh 2M cap (17.8M tokens) | `objective.gate(data)` runs before **every** provider request; the objective's token remainder caps the request reservation (estimated input + output allowance, labelled `estimate` unless strict `guaranteed`), whichever of message and objective budget is smaller | `test_the_objective_token_budget_bounds_every_request_and_no_message_resets_it` (stops at 90k of 100k with zero overshoot; a later repair message gets nothing back) |
+| No cumulative request or repair limit; `follow_up` reset the repair count | Objective budgets `requests` (physical attempts, retries included) and `repairs` (kernel check failures and driver repair messages, `continue` with `repair: true`), both cumulative; `--objective-requests`, `--objective-repairs` | `test_cumulative_request_and_repair_limits_stop_before_the_next_request` |
+| Unknown usage | unchanged: unknown usage against a token budget stops the objective; never counted as zero | ADR-0016 tests |
+| Context grew to 75 % of the declared window (median 78k / 55k input tokens per request in attempt 3 / 3r) | `--context-target N`: compaction starts at the target, not near the window; the window stays the hard limit and full history stays retrievable (`history_*`) | `test_a_working_context_target_compacts_long_before_the_window` |
+| Any new file counted as objective progress | `--objective-scope PATTERN`: only file changes inside the stage's paths count; device observations and an improving check still count | `test_with_a_scope_only_changes_inside_the_stage_count_as_objective_progress` |
+| 3r: 179 `run_command`, mostly creating AVDs and booting an emulator, plus `adb uninstall` run directly | `--deny-command NAME` (part of the policy fingerprint): any argv word naming the executable, also inside `sh -c`, is refused before it starts with `DENIED` and "needs a separate operator authorization" | `test_operator_excluded_commands_are_refused_even_inside_a_shell_string` (the argvs are copied from the 3r transcript) |
+
+Measured context of the existing behaviour (`adr0017.json#context-baseline.txt`): over 98 % of requests were above 32k
+input tokens, and 56-72 % of all input tokens were above a 24k working set. Whether 16k, 24k or 32k targets keep task
+success is a **live** benchmark and has not been run (section 7). Retries, cancellation, journal reconciliation, the loop
+and stagnation strikes and every safety stop are unchanged.
+
+#### 3. Build and device lifecycle (directive §3)
+
+- **Reversed ADR-0016 §3c:** `device_install` no longer uninstalls on `INSTALL_FAILED_UPDATE_INCOMPATIBLE`. It raises
+  `SIGNATURE_MISMATCH` (tool code `CONFLICT`): the update was not installed, app data is untouched, restore the keystore.
+- **Clean install** is a separate tool, `device_clean_install`, offered only with the operator's `--device-clean-install`
+  grant, and always in the run's approval set, so every call waits for an operator decision.
+- `android-app-build` v2.0.0: one debug keystore per app at a fixed path outside the build output, never regenerated.
+  The operator can also `--protect` it.
+- Test: `test_install_refuses_a_build_of_another_package` (refusal without uninstall; uninstall only with `clean=True`).
+- **Build → update → persistence on hardware** (second slice, CPH2471 NFJVSOAQ7SOFAAU4, Android 12;
+  `docs/evaluation/adr0017/update_persistence.py`, `adr0017.json#hw/update-persistence.json`), through the harness's own
+  `AndroidDevice.install`, with the throwaway package `dev.harness.notes` (uninstalled afterwards):
+  - an update signed with the same key kept the app-private marker;
+  - an update signed with a new key raised `SIGNATURE_MISMATCH`, nothing was uninstalled, and the version and marker
+    were kept;
+  - the clean install replaced the app and cleared the marker.
+- **Root cause of the 3r detour, found on hardware.** The first run reported the new-key update as `UNAVAILABLE: install
+  failed: Performing Streamed Install`. This phone's `adb install` prints the failure reason on stderr, and `_adb`
+  returned stdout only. `tools.py` maps `UNAVAILABLE` to `NETWORK_ERROR`, so the model saw a network error.
+  - Fix: `install` reads stdout and stderr together (`_adb(merge=True)`). Other callers parse stdout and are unchanged.
+  - The unit test's fake adb now reproduces the stdout/stderr split.
+- **Your installed 3/12 build was not uninstalled.** It was identified by hash (`f13bfe2a…`, the archived APK). The 3r
+  APK, signed with another key, was pushed over it as an update: refused, `lastUpdateTime` unchanged
+  (`hw/update-3r-over-3of12.json`).
+- Toolchains found: Flutter 3.47.7 / Dart 3.13.5, Gradle 9.3.1, a 7.7 GB Gradle cache, 536 cached pub packages, JDK 17
+  and 21, Android build-tools 35/36.
+- **Flutter inside the harness sandbox** (`adr0017.json#flutter-sandbox-build.txt`). The template's debug APK built
+  through `Executor(mode='sandbox')`: no network, 2 GB memory, home hidden. Seven attempts, each blocker recorded:
+  - the Flutter tool writes its own `bin/cache` and pub writes `active_roots`. New operator grant `--sandbox-overlay
+    DIR`: bubblewrap `--overlay-src/--tmp-overlay`, writable inside, discarded at exit, host directory never changed,
+    part of the policy fingerprint (`test_operator_overlay_path_is_writable_inside_and_unchanged_on_the_host`);
+  - Gradle reads the existing cache read-only through `GRADLE_RO_DEP_CACHE`, keeps its writable home in the workspace,
+    and the wrapper unpacks the cached local distribution;
+  - the default 8 GB Gradle heap was OOM-killed at the 2 GB limit, so the build uses a lean JVM profile, now in
+    `android-app-build`.
+  - Result: 200 s cold, 35 s warm. Repeatable offline, not bit-reproducible (debug APK hashes differ). The memory peak
+    reached 2 GB without a kill, so a larger app may need a raised sandbox memory limit, which is an environment change
+    and needs your approval.
+- **Offline Flutter probe** (`adr0017.json#flutter-offline-probe.txt`): inside `bwrap --unshare-net` (no network at all),
+  `flutter create --offline`, `flutter pub get --offline` and `flutter build apk --debug` built the template app in 51 s
+  from the local pub and Gradle caches alone. This narrows DEPS-PROJECT but does not close it. The probe ran outside the
+  harness sandbox (read-write home), covered only the template's dependencies, and there is still no controlled
+  acquisition path for a dependency that is not cached.
+- The production stack for the next app is chosen at the PRD-2 stage from these results, not fixed to the Java SDK path.
+
+#### 4. Two linked PRDs (directive §5)
+
+The audit's own `PRD-1.md`/`PRD-2.md` (ADR-0016 §3e) remain the **reference observations**. The target pair is a separate,
+model-written artifact validated by `python -m agent_harness.prd PRD-1.md PRD-2.md --evidence [REF=]EVIDENCE.md`
+(`prd.check_pair`):
+- every requirement has a decision (RETAIN, MERGE, ENHANCE, REPLACE_UX, PROPOSE, UNKNOWN, EXCLUDE) citing evidence or a
+  product rationale;
+- with `--evidence`, every cited id exists in the named audit (prefixed per reference for multi-reference synthesis);
+- UNKNOWN and EXCLUDE are never mandatory;
+- every mandatory requirement has an acceptance criterion and maps to an existing screen, a declared state of it, or
+  a background behaviour;
+- the navigation graph names only inventory screens, and every screen is reachable from the start screen;
+- screen and component counts are free.
+
+The result lists the exclusions, unknowns and proposals for the operator, and says that structural validity does not
+prove product coverage. The Plan view, note editing, quiz grading and Shorts playback stay UNKNOWN until verified or
+excluded by the operator. Test: `test_target_prd_pair_maps_every_mandatory_requirement_and_keeps_unknowns_unknown`.
+
+#### 5. Design approval gate (directive §9)
+
+Part of the existing objective, with no new store. `--objective-gate prd1=… prd2=… prototype=… screenshots=… [design=…]
+[limitations=…]`:
+- **Stated to the model:** `objective.brief` (both stages, every bound file by role) is appended to the first message
+  and to each prototype-stage continuation. Live finding: without it the model learnt of the gate only at its stop,
+  and went straight to the full app (no `prototype/` after 200+ turns).
+- **Prototype stage:** when the model finishes, the objective does not continue. Missing required artifacts get one
+  continuation naming them. Otherwise every bound artifact is digested (files and trees, `verify.digest`) into a
+  submission, and the objective stops as `awaiting_approval`.
+- **While awaiting:** `objective.gate` refuses every request, and `follow_up` refuses any message. A message saying
+  "approved" cannot pass the gate.
+- **Decision:** only the Service's `continue` with `design_decision` changes the gate (CLI:
+  `--resume RUN --design approve|reject|revise --note TEXT`). No model tool reaches it. The decision is refused if any
+  bound artifact changed since submission. Reject and revise need a note and return to the prototype stage, not to the
+  audit. Approve moves to production with a message naming the frozen artifacts.
+- **Production:** every bound artifact except the prototype source is re-digested before each request. A change stops
+  the run and resubmits that revision for a new decision.
+- **Persistence:** decisions are stored in the run's SQLite row and survive a restart.
+
+Tests: `test_the_prototype_stops_for_an_operator_decision_bound_to_the_exact_revision`,
+`test_the_model_cannot_pass_the_design_gate_and_the_decision_survives_a_restart`.
+
+Limit: the boundary is a stop between stages. Nothing in the prototype stage classifies code as "production logic".
+The skill forbids it, and the approval binds what was reviewed.
+
+#### 6. Protected regressions (directive §11)
+
+`docs/evaluation/adr0017/regressions_bible.py SERIAL APK OUT [--previous OLD_APK]` adds to the frozen v2 check
+(unchanged):
+- **R1:** every bottom-navigation item ends directly above the system navigation bar (from `dumpsys window` insets): not
+  under it, and not more than 40 dp above it.
+- **R2:** a bookmark made on the installed build survives `adb install -r` of the new build. With `--previous`, the old
+  build is installed first, so a regenerated keystore fails it.
+
+The other four baseline defects are already frozen criteria: B1 (amendment 3) for reference and text from one record,
+B7 and B9 for the quiz opening without a crash, B7 for the answer derived from the bundled text, B6 for audio actually
+starting. Test (SIMULATION, geometry measured from the archived screenshot):
+`test_r1_flags_the_baseline_mid_screen_navigation_and_passes_a_pinned_bar`. Not yet run on hardware.
+
+Skills:
+- `android-app-build` v2.0.0: PRD-1/PRD-2 authority, directions, design contract, an interactive prototype that stops
+  for the decision, production on the approved UI, stable signing, and no environment changes.
+- `app-design-review` v2.0.0: the component-count and parity comparison was replaced by requirement-level
+  discoverability and comparison with the approved prototype.
+- Both changed their digests, so the operator must re-approve them (`python -m agent_harness.skills approve skills/<dir>`).
+- **Skill use, from the run journals, not the catalog:** the 3/12 run loaded `ui-ux-pro-max` once and read two of its
+  markdown references, and never ran its search engine. `app-design-review` was never loaded in either M6 run. The
+  approved package digests still match the installed packages.
+- **UI/UX Pro Max search integrated** through `run_command` in the sandbox with the package as `--sandbox-read`. Four
+  real queries for the Bible case are recorded (`adr0017.json#uiux-search.txt`). The results lean towards the web: the
+  design-system query proposed a landing-page "Product Demo + Features" pattern, the UX queries returned web focus and
+  sticky-header rules, and the Flutter stack query returned routing, not insets. The skill therefore treats results as
+  leads, drops Web and landing results, and records each query and the result ids used.
+- **Still not done:** the Impeccable and frontend-design adaptation review, and the plugin87 and App Factory source
+  reviews.
+
+#### 7. Not done in this slice, and why
+
+| Directive | State | Needs |
+|---|---|---|
+| §12 task-specific model qualification | run, see 8 | — |
+| §13 delivery regression (PRDs → directions → prototype → approval → production → device verification) | not run | the device attached and unlocked, the budget, the skills re-approved, then your design decision at the gate |
+| §2 16k/24k/32k context benchmark (task success) | one data point (Q1: 24k fails structurally, 96k writes the PRD) | 16k/32k runs |
+| §3 DEPS-PROJECT completion | narrowed: offline sandboxed Flutter build works from local caches | a controlled acquisition path for packages not in the caches (egress); possibly a higher sandbox memory limit |
+| §4 targeted re-exploration, multi-reference normalization on real audits | not started | device and a second authorized reference |
+| §6 Impeccable/frontend-design adaptation, plugin87 and App Factory reviews | not started | source access and licence checks (search integration done) |
+| §7-8, §10, §15 directions, prototype, approval record, production app, design assessment | not started | §13 |
+| Second, non-Bible application task | not started | §13 first |
+
+#### 8. Model qualification (directive §12), 2026-12-14
+
+LIVE_API on the NVIDIA endpoint with `mistralai/mistral-large-4-1t-a52b`, the operator's chosen model. Each task runs the
+harness CLI in the sandbox with the objective layer. Its protected check lives outside the workspace and reaches it only
+through the verifier, after one run (Q3) read a visible check. Every attempt is kept, including failed and superseded ones:
+`docs/evidence/adr0017.json#qualify-results.json`.
+
+| Task | Result | Tokens | Requests | Wall | Notes |
+|---|---|---|---|---|---|
+| Q1 requirements (PRD-1 from the audit) | **fail** | 2,449,378 | 40 | 453 s | 96k context target. Writes 20 requirements. Its final check failure: quiz answering marked RETAIN, but answering was never observed (borderline; the check matches keywords) |
+| Q2 UX architecture (PRD-2) | pass | 41,945 | 8 | 193 s | 1 repair |
+| Q3 screenshot judgement | pass | 19,900 | 4 | 161 s | first attempt 5/6 |
+| Q4 native screen | **fail** | 1,268,909 | 73 | 2,046 s | NavigationBar labels sit under the system inset (icons boxed 48×48); 4 repairs. The model claimed a test surface it never saw |
+| Q5 multi-file edit | pass | 92,095 | 17 | 170 s | 2 repairs |
+| Q6 toolchain discipline | pass | 164,133 | 13 | 295 s | reports the uncached dependency; wasteful `find /` |
+| Q7 recovery across segments | pass | 44,344 | 7 | 173 s | 3 segments |
+| Q8 verification and repair | pass | 49,655 | 8 | 121 s | — |
+
+Findings:
+
+- **Reasoning budget.** At the endpoint's default, two Q2 requests spent all 8,192 output tokens on reasoning (8,058 and
+  8,191) and wrote nothing. `reasoning_effort=low` (the endpoint rejects `none`) is required. Q2 and Q4–Q8 ran with it.
+- **Context target.** The Q1/§13 inputs are about 301 KB (about 85k tokens). Under a 24k working-context target the
+  model never holds them: 38 compactions, slices re-read up to 13 times, no output after 73 requests. At 96k it writes
+  the PRD. Synthesis stages need a target that fits their inputs, or must write as they read.
+- **Harness defects found by the runs, fixed, each with a test:**
+  - The endpoint sends a tool call's arguments in one chunk once complete (94 s of silence measured), so a 90 s read
+    timeout retried large `write_file` calls until the run failed. The read timeout is now set per request to
+    `max_output / 8` tokens per second; the connect timeout stays 90 s, and the run deadline bounds both.
+  - The `run_command` argv guard (37 of 123 Q1 calls packed several arguments into one string) first refused program
+    text such as `python -c 'open("f", "w")'`, a regression caught by the suite. It now refuses only an item whose first
+    quote closes a value that was never opened. All 18 refusals from the live runs still match.
+  - An empty, cut-off reasoning reply was added to the history, which caused HTTP 400.
+  - Prose inside `[evidence: …]` was reported as "cites …, which no audit evidence defines", which reads as invented
+    IDs. The Q1 IDs were real. The message now names the format error.
+- **Not fixed: compaction log figures.** After a prune, `tokens_after` can exceed `tokens_before`, because the anchor
+  is dropped and re-estimated at 2 characters per token. The next request re-measures it, so this is a misleading log
+  figure, not context growth.
+- **Consequence for §13:** Q1 and Q4 are the PRD-1 and prototype skills, the two stages that end at the operator's
+  review. They are not qualified, so the gate review carries more weight. The delivery should run with
+  `reasoning_effort=low` and a context target that fits the inputs.
+
+
+#### 9. Any number of reference apps in one session (operator directive), 2026-12-14
+
+The harness had a single-reference flow built in: a session's device grant named one app, so a new app could only be
+derived from one audited reference unless an outside script chained sessions. Now one session can be given any number
+of apps, and the agent audits them one by one and decides the rest of the flow.
+
+- **Grant.** `device_grant` holds `apps` (a non-empty list of distinct packages). A one-app grant (`package`) still
+  reads. `--device-app` can be repeated.
+- **Device.** One `AndroidDevice` connection (one lease, one phone) is switched between granted apps with `use(app)`.
+  This refreshes the app's install state and forgets the previous app's observation, so nothing is tapped on the
+  wrong app.
+- **Tools.** `device_screen`, `device_launch`, `device_audit`, `device_capture`, `device_install` and
+  `device_clean_install` take `app`, limited to the granted apps; it is required once more than one is granted.
+  `device_tap`, `device_type` and `device_back` act on the app last observed.
+- **Audit output.** `device_audit` writes `audit/<package>/{EVIDENCE.md, REFERENCE-PRD-1.md, REFERENCE-PRD-2.md}`
+  through journaled writes, so a PRD cites the audit instead of retyping it.
+- **Operator audit.** `--audit` audits each granted app in turn, one audit id each. A resumed audit belongs to one
+  app, and a research query describes one app.
+- **PRD check.** `prd.check_pair(..., mandatory_in_all=True)` (`--mandatory-in-all`) makes "mandatory = observed in
+  every reference" a check. When prose sits inside an evidence list, the message names the format error.
+- **Audit engine fixes, found live on the mq Bible app.**
+  - A relaunch after a stuck ad recorded the splash as a state with no route, and the audit "completed" after 32 of
+    400 steps. Relaunches now wait the splash out like the first launch.
+  - Waits between Back presses on an ad grow (3, 6, 9, 12 s) before a relaunch.
+- **Skill.** `android-app-build` 2.1.0 covers one or many references (it needs re-approval).
+- **Removed.** The hardcoded two-app driver and its task file are deleted; no flow is fixed in code.
+
+#### 10. Repository consolidation (operator directive), 2026-12-14
+
+The operator asked for no vague files and fewer modules, without changing what the agent does.
+
+- **Modules (27 → 20).** Seven internal modules, each with one natural home, were folded into it unchanged. Each body
+  sits under a `# ── formerly <name>.py` comment that keeps its original docstring:
+  `reliability`→`kernel`, `sandbox`→`execution`, `models`→`providers`, `security`→`types`, `browser`→`web`,
+  `language`→`index`, `chat`→`cli` (its `main` is now `cli.chat`). Earlier sections still use the old file names;
+  read them through this mapping. Modules that are an operator command (`cli`, `prd`, `design`, `ledger`, `skills`,
+  `capabilities`) keep their names, so every documented `python -m agent_harness.<name>` still works.
+- **Evaluation scripts removed.** These were one-off, app-specific checkers, run outside the agent and never in CI:
+  - `docs/evaluation/adr0015/`, `adr0016/` and `adr0017/`: the notes app and Bible v1/v2 acceptance checks, the Bible
+    regressions R1/R2, hardware update persistence, and the Q1-Q8 model qualification;
+  - `onboarding_once.py`;
+  - `tests/live_cli.py`.
+
+  Their measured results stay in the evidence bundles (`docs/evidence/adr0015.json`, `adr0016.json`, `adr0017.json`),
+  which the ledger checks by digest. `python -m agent_harness.ledger .` is unchanged: 122 PASSED, 0 demoted,
+  0 altered. Ledger `implementation_refs` point at the current files. `observed` texts stay as recorded.
+- **Kept.**
+  - `docs/evidence/` files, including screenshots that are byte-identical to the protected baseline: the bundles cite
+    each run's own copy.
+  - `docs/evaluation/FREEZE.md`, because a ledger row cites it.
+  - Test fixtures and the VS Code extension.

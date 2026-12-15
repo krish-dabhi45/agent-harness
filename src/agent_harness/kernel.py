@@ -1,11 +1,9 @@
-import asyncio, hashlib, json, time, uuid
+import asyncio, email.utils, hashlib, json, random, re, time, uuid
 from dataclasses import asdict
 from pathlib import Path
-from .types import Call, Result
-from .security import redact
+from .types import Call, Result, redact
 from .providers import ANTHROPIC_COMPACT_MIN, SYSTEM, breakdown, error_category, is_context_overflow, _total
 from . import verify as V
-from . import reliability as R
 from . import objective
 
 # Token estimate when the provider has not measured the text yet: ~3 chars/token errs high (safe side).
@@ -125,7 +123,7 @@ class Kernel:
             self.state.record_results(rid,data['turns'],outcomes,'recovery_required',data); return 'recovery_required',data
         data['reason']='recovered: interrupted actions reconciled by content hash; resumable'
         self.state.record_results(rid,data['turns'],outcomes,'paused',data); return 'paused',data
-    def follow_up(self,rid,text,images=(),objective_budget=None):
+    def follow_up(self,rid,text,images=(),objective_budget=None,repair=False):
         """ADR-0015: the operator's next message in the same conversation, appended to the persisted history. Turn, call,
         token and repair budgets apply per message (the segment starting here); usage stays cumulative in the run.
         ADR-0016 §4: a message never adds to a persistent objective's cumulative budget; once it is used, only an explicit
@@ -135,8 +133,12 @@ class Kernel:
         if objective_budget is not None:
             if not o: raise ValueError('objective_budget given, but this conversation has no objective')
             objective.raise_budget(o,**objective_budget)
+        elif o and o['status']=='awaiting_approval':
+            raise ValueError('the prototype awaits the operator\'s design decision (approve, reject or revise); a message cannot bypass it')
         elif o and o['status']=='budget_limited':
             raise ValueError(f"the objective's cumulative budget is used ({o['stop_reason']}); a message does not add budget. Raise it explicitly (objective budget) or start a new conversation")
+        elif o and o['status']=='blocked':  # ADR-0017 live: the operator answered what blocked it (a reconnected phone); the objective drives the run again
+            o['status'],o['stop_reason']='paused',None
         if status not in FOLLOW_UP: raise ValueError(f'run status {status}; a follow-up needs a finished or paused run'+(' (run --recover first)' if status in ('running','executing') else ''))
         if data.get('pending_approval'): raise ValueError('run awaits an operator approval decision; approve or deny it first')
         self._check_config(data)
@@ -146,9 +148,10 @@ class Kernel:
             text=(f"[harness: your previous response was cut off at the output limit and discarded, so none of its tool calls ran ({data['reason'].split(';')[0]}). "
                   'Keep each response well under that limit: write a large file in parts (write_file with the first part, then edit_file to append the rest).]\n\n')+text
         data['history'].extend(self.provider.start(text,images)); data['operator_note']=text
+        if repair: data['repairs']=data.get('repairs',0)+1  # a driver's protected-check repair: cumulative, never reset by the new message
         data['segment']={'turns':data['turns'],'calls':data['calls'],'tokens':data.get('tokens_used',0),'messages':data.get('segment',{}).get('messages',1)+1}
         for k in ('verify_failures','budget_overshoot','reservation','code','length_streak','device_blocked'): data.pop(k,None)
-        R.Progress(data).reset()  # an operator message is new direction: stagnation strikes start over
+        Progress(data).reset()  # an operator message is new direction: stagnation strikes start over
         data['ws_version']=data.get('ws_version',0)+1  # the operator may have changed files: earlier workspace reads are not reused
         self.state.save(rid,'paused',data); self.state.event(rid,'operator_message',{'chars':len(text),'images':len(images)})
         return data
@@ -246,6 +249,9 @@ class Kernel:
         budget=ctx['window']-out-int(ctx['window']*SAFETY)
         if budget<=0: return f'{EXHAUSTED}: max output {out} leaves no input room in a {ctx["window"]}-token window'
         trigger=int(COMPACT_AT*budget)
+        # ADR-0017: a working-context target compacts well before the window fills; the window stays the hard limit.
+        target=ctx.get('target'); prune_to=int(COMPACT_TARGET*budget)
+        if target: trigger,prune_to=min(trigger,target),min(prune_to,int(target*COMPACT_TARGET/COMPACT_AT))
         native=bool(ctx.get('native')) and 'native_disabled' not in data
         if hasattr(p,'native_trigger'): p.native_trigger=trigger if native and trigger>=ANTHROPIC_COMPACT_MIN else None
         est=self._estimate(data)
@@ -272,7 +278,7 @@ class Kernel:
                 self._anchor(data,None); est,how=await self._count(data)
                 self._record(data,emit,'native',before,est,how,t0,items=len(items))
         if est>trigger:
-            n=self._prune(rid,data,int(COMPACT_TARGET*budget),emit)
+            n=self._prune(rid,data,prune_to,emit)
             if n: est,how=await self._count(data); self._record(data,emit,'prune',before,est,how,t0,pruned=n)
         if est>budget:
             return (f'{EXHAUSTED}: ~{est} input tokens ({how}) exceed the {budget}-token input budget of a {ctx["window"]}-token window '
@@ -296,14 +302,14 @@ class Kernel:
         """One model turn under the run's single retry policy (reliability.py): transient provider failures are retried
         with backoff; permanent ones, context overflow, waits beyond MAX_RETRY_AFTER and any attempt that already changed
         the history are raised. Every physical attempt is counted in data['api_attempts']."""
-        for attempt in range(1,R.MAX_ATTEMPTS+1):
+        for attempt in range(1,MAX_ATTEMPTS+1):
             data['api_attempts']=data.get('api_attempts',0)+1; size=len(data['history'])
             try: return await self._beat(self.provider.turn(data['history'],self.tools.specs,emit),emit,'model_request')
             except Exception as exc:
                 if is_context_overflow(exc) or len(data['history'])!=size: raise
-                cat,code=error_category(exc); hint=R.retry_after(exc)
-                if R.classify(cat)!='transient' or attempt==R.MAX_ATTEMPTS or (hint is not None and hint>R.MAX_RETRY_AFTER): raise
-                wait=R.delay(attempt,hint,category=cat)
+                cat,code=error_category(exc); hint=retry_after(exc)
+                if classify(cat)!='transient' or attempt==MAX_ATTEMPTS or (hint is not None and hint>MAX_RETRY_AFTER): raise
+                wait=delay(attempt,hint,category=cat)
                 ev={'turn':data['turns'],'attempt':attempt,'category':cat,'status':code,'wait_s':round(wait,2),'basis':'retry-after' if hint is not None else 'backoff'}
                 data.setdefault('retries',[]).append(ev); emit('retry',ev)
                 await self._beat(asyncio.sleep(wait),emit,'retry_backoff')
@@ -380,7 +386,7 @@ class Kernel:
                 try: st=self.tools.path(c.arguments.get('path','')).stat(); ver=f'f{st.st_ino}:{st.st_mtime_ns}:{st.st_size}'
                 except (OSError,ValueError,PermissionError): return None  # missing or refused: the tool reports it
             else: ver=f'w{data.get("ws_version",0)}' if c.name in WORKSPACE_READS else 's'
-            return R.call_key(c.name,c.arguments)+':'+ver
+            return call_key(c.name,c.arguments)+':'+ver
         def repeated(c,prior):
             emit('tool',{'id':c.id,'name':c.name,'ok':False,'code':'REPEATED','ms':0})
             return Result(False,f'REPEATED (not executed): an identical {c.name} call already ran (call {prior[1]}, turn {prior[0]}) and what it reads has not changed since, '
@@ -398,7 +404,7 @@ class Kernel:
             for k in list(answered)[:-2048]: del answered[k]
             if any(r.mutations for r in results) or any(c.name in WORKSPACE_EXEC and c.id not in deny for c in calls): data['ws_version']=data.get('ws_version',0)+1
             loop_guard(calls,results)
-            prog=R.Progress(data); verdict=prog.turn(calls,results)
+            prog=Progress(data); verdict=prog.turn(calls,results)
             if verdict=='note' and results:  # first strike: told in the batch's own result, so history stays well-formed
                 f=prog.d['failed'][-1]
                 results[-1].text+=(f'\n\n[harness: no progress detected ({f["what"]}). The failing strategy was: '+'; '.join(f['calls'])+'. '
@@ -407,6 +413,8 @@ class Kernel:
                     '(4) if it cannot be done, stop and report the exact blocker and the evidence. A second time stops the run.]')
             self.provider.add_results(data['history'],calls,results); data['calls']+=len(results)
             data['mutations']=data.get('mutations',0)+sum(len(r.mutations or ()) for r in results)  # objective progress evidence
+            if (o:=data.get('objective_state')) and o.get('scope'):  # ADR-0017: only changes inside the stage's scope are its progress
+                data['scoped_mutations']=data.get('scoped_mutations',0)+sum(1 for r in results for m in r.mutations or () if objective.in_scope(o,str(m.get('path',''))))
             self.state.record_results(rid,data['turns'],[(c.id,'RESULT_COMMITTED',r.ok,r.code,r.mutations,r.observation,r.artifact) for c,r in zip(calls,results,strict=True)],'running',data)
             # Q03: checked after every batch, so a change later restored before finishing is still caught.
             changed=self._changed_inputs(data.get('verify_inputs',{}))
@@ -446,6 +454,7 @@ class Kernel:
             if len(failures)>=2 and failures[-1]==failures[-2]: return finish('blocked',f'identical verification failure twice; repair is not making progress ({why})')
             if len(failures)>max_repairs: return finish('failed_checks',f'verification still failing after {max_repairs} repair attempts ({why})')
             # Return failed verification evidence to the model for repair.
+            data['repairs']=data.get('repairs',0)+1
             data['operator_note']='Operator verification failed'+(f' ({problem})' if problem else '')+'. Repair based on this untrusted output:\n'+r.text
             data['history'].extend(self.provider.start(data['operator_note'],[]))
             self.state.save(rid,'running',data)
@@ -472,16 +481,23 @@ class Kernel:
                     if pause_after_turns is not None and data['turns']-start_turns>=pause_after_turns:
                         return finish('paused','safe checkpoint after completed tool results or verification feedback')
                     if len(json.dumps(data['history'],ensure_ascii=False).encode())>self.max_history_bytes: return finish('budget_exhausted','history byte budget (transport limit) exceeded by the active context')
-                    if max_tokens is not None:
-                        remaining=max_tokens-(data.get('tokens_used',0)-seg.get('tokens',0))
-                        if remaining<=0: return finish('budget_exhausted',f'token budget of {max_tokens} reached')
+                    # ADR-0017: the objective's cumulative budgets (tokens, seconds, requests, repairs) are checked before every
+                    # request, not only between segments; a follow-up or repair message never resets them.
+                    stop,why,obj_left=objective.gate(data)
+                    if stop: return finish(stop,why)
+                    remaining=max_tokens-(data.get('tokens_used',0)-seg.get('tokens',0)) if max_tokens is not None else None
+                    which=f'message token budget of {max_tokens}'
+                    if obj_left is not None and (remaining is None or obj_left<remaining): remaining,which=obj_left,f"objective token budget of {data['objective_state']['budgets']['tokens']}"
+                    if remaining is not None:
+                        if remaining<=0: return finish('budget_exhausted',f'{which} reached')
                         # Output can never exceed what is left; input of this one request may still overshoot (reported).
                         if output_cap: self.provider.max_output=min(output_cap,remaining)
                     elif output_cap: self.provider.max_output=output_cap
                     blocker=await self._fit(rid,data,emit)
                     # Durable, resumable stop: never send a request known not to fit, never drop protected context.
                     if blocker: return finish('paused',blocker)
-                    if max_tokens is not None and strict:
+                    # An objective token budget always reserves (estimated unless strict='guaranteed'), so its remainder bounds the request.
+                    if remaining is not None and (strict or obj_left is not None):
                         # The input is reserved from the provider's count API when the cheap estimate says it may not fit;
                         # 'estimate' (character heuristic) is not a guaranteed bound, and the basis is recorded as such.
                         # 'guaranteed' dispatches only with a provider count (no tokenizer is assumed for any model).
@@ -489,9 +505,9 @@ class Kernel:
                         if strict=='guaranteed' and how!='exact':
                             return finish('blocked','guaranteed token budget: this endpoint offers no input-token count, so there is no defensible upper bound for the next request; not sent (use --strict-tokens for an estimated reservation)')
                         if need>=remaining and how!='exact': need,how=await self._count(data)
-                        if need>=remaining: return finish('budget_exhausted',f'token budget: the next request needs ~{need} input tokens ({how}) and {remaining} of {max_tokens} remain; not sent')
+                        if need>=remaining: return finish('budget_exhausted',f'token budget: the next request needs ~{need} input tokens ({how}) and {remaining} of the {which} remain; not sent')
                         self.provider.max_output=min(getattr(self.provider,'max_output',None) or remaining-need,remaining-need)
-                        data['reservation']={'turn':data['turns'],'input':need,'input_basis':how,'output':self.provider.max_output,'remaining':remaining}
+                        data['reservation']={'turn':data['turns'],'input':need,'input_basis':how,'output':self.provider.max_output,'remaining':remaining,'budget':which}
                     vis=self.provider.visible(data['history']) if hasattr(self.provider,'visible') else data['history']
                     estimate,chars_estimate=self._estimate(data),(_chars(vis)+len(SYSTEM)+_chars(self.tools.specs))//CHARS_PER_TOKEN
                     data['inflight']=data['turns']  # a request in flight when the run stops has unknown usage
@@ -522,8 +538,8 @@ class Kernel:
                         else: tb[k]+=v
                     if max_tokens is not None and data.get('tokens_used',0)-seg.get('tokens',0)>max_tokens: data['budget_overshoot']=data['tokens_used']-seg.get('tokens',0)-max_tokens
                     emit('model_turn',{'ms':round((time.perf_counter()-start)*1000,3),'usage':turn.usage,'tokens':turn.tokens,'tokens_used':data.get('tokens_used',0),'calls':len(turn.calls),
-                                       **({'reservation':data['reservation']} if max_tokens is not None and strict else {})})
-                    if turn.tokens is None and max_tokens is not None: skip(turn.calls,'token usage not reported'); return finish('blocked','provider reported no token usage; the token budget cannot be enforced')
+                                       **({'reservation':data['reservation']} if 'reservation' in data else {})})
+                    if turn.tokens is None and remaining is not None: skip(turn.calls,'token usage not reported'); return finish('blocked','provider reported no token usage; the token budget cannot be enforced')
                     if not turn.complete:
                         skip(turn.calls,'the response was incomplete')
                         cut=turn.meta.get('finish_reason')=='length'
@@ -561,5 +577,101 @@ class Kernel:
             what=f'provider error: {category}' if category!='internal' else type(exc).__name__
             hint={'auth':'the API key is missing or invalid','permission':'the API key was rejected for this model (wrong, revoked or unauthorized key)',
                   'rate_limited':'rate limit reached; wait and retry','not_found':'the model or endpoint path was not found'}.get(category)
-            n=1+sum(1 for e in data.get('retries',()) if e['turn']==data['turns']); retried=f'; {n} attempt(s)' if R.classify(category)=='transient' else ''
+            n=1+sum(1 for e in data.get('retries',()) if e['turn']==data['turns']); retried=f'; {n} attempt(s)' if classify(category)=='transient' else ''
             return settle('failed',what+(f' (HTTP {code})' if isinstance(code,int) else '')+(f' - {hint}' if hint else '')+retried+': execution aborted; inspect provider or tool configuration and journal')
+
+# ── formerly reliability.py ────────────────────────────────────────
+# ADR-0016 M1: the one physical-request retry policy, repeated-call cycle detection and evidence-based stagnation.
+# Sources (docs/evidence/adr0016.json#m0/upstream-reviews.md): retry classes, Retry-After precedence and jitter from Kilo Code retry.ts L26-121; SDK
+# retries disabled so attempts never multiply (Kilo llm.ts L510); retry-after ceiling from OpenCode model-retry.ts L11-20;
+# cycles of length 1-5 over sorted-key call hashes from Gemini CLI loopDetectionService.ts L313-349; two strikes from
+# Gemini client.ts L791-899; no-progress counters from Codex ext/goal accounting.rs L155-246.
+MAX_ATTEMPTS = 6            # physical requests per model turn: the first plus five retries (Kilo RETRY_MAX_RETRIES = 5)
+INITIAL_DELAY = 2.0         # seconds; doubles per retry
+MAX_DELAY_NO_HEADER = 30.0  # without a server hint (Kilo RETRY_MAX_DELAY_NO_HEADERS)
+MAX_RETRY_AFTER = 900.0     # a server hint is honoured up to 15 min (OpenCode); longer waits stop the run instead
+JITTER = 0.25               # additive, 0..+25 %
+# 429 without a server hint: rate windows clear in minutes, not seconds (ADR-0016 live: NVIDIA 429 outlasted 2-30 s backoff)
+RATE_INITIAL_DELAY, RATE_MAX_DELAY = 10.0, 120.0
+TRANSIENT = frozenset({'rate_limited', 'server', 'overloaded', 'timeout', 'connection'})
+INCOMPLETE_RETRIES = 2      # a response that ended without a finish reason and without usable output (Kilo)
+
+def classify(category):
+    """'transient' (retry with backoff) or 'permanent' (stop now) for a providers.error_category() category."""
+    return 'transient' if category in TRANSIENT else 'permanent'
+
+def retry_after(exc):
+    """Seconds the server asked to wait (retry-after-ms, then retry-after as seconds or an HTTP date), or None."""
+    headers = getattr(getattr(exc, 'response', None), 'headers', None) or {}
+    try:
+        if (ms := headers.get('retry-after-ms')) is not None: return max(0.0, float(ms) / 1000)
+        if (v := headers.get('retry-after')) is not None:
+            try: return max(0.0, float(v))
+            except ValueError:
+                when = email.utils.parsedate_to_datetime(v)
+                return max(0.0, when.timestamp() - time.time()) if when else None
+    except (TypeError, ValueError, AttributeError): return None
+    return None
+
+def delay(attempt, hint=None, rand=random.random, category=None):
+    """Wait before retry number `attempt` (1-based). A server hint wins; otherwise capped exponential with additive jitter,
+    slower for rate limits."""
+    if hint is not None: return hint
+    first, cap = (RATE_INITIAL_DELAY, RATE_MAX_DELAY) if category == 'rate_limited' and INITIAL_DELAY else (INITIAL_DELAY, MAX_DELAY_NO_HEADER)
+    base = first * 2 ** (attempt - 1)
+    return min(cap, base + base * JITTER * rand())
+
+def call_key(name, arguments):
+    if name.startswith('device_') and isinstance(arguments, dict):  # a new observation id per screen read hides navigation cycles
+        arguments = {k: v for k, v in arguments.items() if k != 'observation'}
+    return hashlib.sha256(json.dumps([name, arguments], sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+CYCLE_REPEATS = 5   # a cycle must repeat this many times in a row (Gemini TOOL_CALL_LOOP_THRESHOLD)
+MAX_CYCLE = 5       # longest cycle checked (A, AB, ABC, ... up to 5 distinct steps)
+
+def cycle(keys):
+    """Length of the shortest cycle (1..MAX_CYCLE) that the tail of `keys` repeats CYCLE_REPEATS times, else 0."""
+    for k in range(1, MAX_CYCLE + 1):
+        n = k * CYCLE_REPEATS
+        if len(keys) >= n and all(keys[-n + i] == keys[-k + i % k] for i in range(n)): return k
+    return 0
+
+STAGNANT_TURNS = 8  # consecutive model turns with no evidence of progress before a strike
+
+class Progress:
+    """Evidence of progress per turn, persisted in run data: file content the run has not produced before, or an output the
+    run has not seen before (new information). Rewriting a file to content it already had (or toggling between two versions)
+    is not progress. A turn with neither is stagnant. Two strikes: the first returns a note to the model, the second stops the
+    run (blocked); the strike count only resets on an operator message. Each strike records the failed strategy."""
+    def __init__(self, data):
+        self.d = data.setdefault('progress', {'seen': [], 'stagnant': 0, 'strikes': 0, 'calls': []})
+    def turn(self, calls, results):
+        """Record one executed batch; returns None, 'note' (first strike) or 'stop' (second strike)."""
+        d = self.d; seen = set(d['seen']); new = False
+        for c, r in zip(calls, results):
+            d['calls'] = (d['calls'] + [call_key(c.name, c.arguments)])[-MAX_CYCLE * CYCLE_REPEATS:]
+            d['recent'] = (d.get('recent', []) + [_brief(c)])[-MAX_CYCLE * CYCLE_REPEATS:]
+            h = hashlib.sha256(f'{c.name}{r.ok}{r.code}{_stable(r)}'.encode()).hexdigest()[:16]
+            states = {hashlib.sha256(f"{m.get('path')}{m.get('after')}".encode()).hexdigest()[:16] for m in r.mutations or ()}
+            if h not in seen or states - seen: new = True
+            if c.name.startswith('device_') and r.ok and h not in seen: d['device_new'] = d.get('device_new', 0) + 1  # verification evidence (objective)
+            seen |= states | {h}
+        d['seen'] = list(seen)[-4096:]
+        looping = cycle(d['calls'])
+        d['stagnant'] = 0 if new and not looping else d['stagnant'] + 1
+        if looping or d['stagnant'] >= STAGNANT_TURNS:
+            d['strikes'] += 1; d['stagnant'] = 0
+            d['last'] = f'the same {looping}-step tool-call cycle repeated {CYCLE_REPEATS} times' if looping else f'{STAGNANT_TURNS} turns without new file content or new tool output'
+            d['failed'] = (d.get('failed', []) + [{'what': d['last'], 'calls': list(dict.fromkeys(d['recent'][-2 * (looping or MAX_CYCLE):])), 'last_result': _stable(results[-1])[:300] if results else ''}])[-10:]
+            d['calls'] = []
+            return 'stop' if d['strikes'] >= 2 else 'note'
+        return None
+    def reset(self): self.d.update(stagnant=0, strikes=0, calls=[])
+
+def _brief(c):
+    a = c.arguments if isinstance(c.arguments, dict) else {}
+    return f'{c.name} ' + json.dumps({k: v for k, v in a.items() if k not in ('content', 'content_lines', 'new_text', 'old_text', 'observation')}, default=str)[:160]
+
+def _stable(r):
+    """Tool output without per-call identifiers (observation ids, timestamps) that make identical screens look new."""
+    return re.sub(r'\b[0-9a-f]{12,64}\b|\b\d{10}(\.\d+)?\b|\bbytes=\d+', '#', r.text or '')  # bytes=: run_command's header length follows them

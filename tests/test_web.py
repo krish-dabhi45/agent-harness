@@ -366,8 +366,8 @@ def test_live_auto_search_and_direct_fetch():
 import http.server
 import shutil
 import threading
-from agent_harness.browser import Browser
-from agent_harness.browser import CHROME
+from agent_harness.web import Browser
+from agent_harness.web import CHROME
 
 PAGE = b'''<html><head><title>Fixture</title></head><body><div id=app>loading</div>
 <button id=b onclick="document.getElementById('app').innerText='clicked '+document.getElementById('q').value">Go</button><input id=q>

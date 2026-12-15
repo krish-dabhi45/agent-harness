@@ -2,9 +2,9 @@ import asyncio, base64, contextvars, errno, hashlib, json, os, re, stat, tempfil
 from pathlib import Path
 import httpx
 from jsonschema import Draft202012Validator
-from .types import Result, ERROR_CODES
+from .types import Result, ERROR_CODES, MARKER, redact
 from .execution import CAPTURE, Executor, subprocess_run, base_env
-from .security import MARKER, redact
+
 
 MAX_FILE=1_000_000
 MAX_PATCH_FILES=50
@@ -69,7 +69,7 @@ def workspace_path(root,rel):
     return cur
 
 class Tools:
-    def __init__(self,root,executor=None,search_key=None,client=None,parallel=8,*,allow_write=True,index_path=None,capability_resolver=None,blobs=None,index=None,ide=None,language_server=None,documents=None,web=None,device=None,device_leases=None,audit_dir=None,skills=None,approve=(),line_args=False):
+    def __init__(self,root,executor=None,search_key=None,client=None,parallel=8,*,allow_write=True,index_path=None,capability_resolver=None,blobs=None,index=None,ide=None,language_server=None,documents=None,web=None,device=None,device_leases=None,audit_dir=None,skills=None,approve=(),line_args=False,deny_commands=()):
         self.root=Path(root).resolve(strict=True)
         if not self.root.is_dir(): raise ValueError('workspace must be a directory')
         self._root_prefix=os.path.join(str(self.root),'')
@@ -113,7 +113,9 @@ class Tools:
                 schema({'changes':{'type':'array','minItems':1,'maxItems':MAX_PATCH_FILES,'items':change}},['changes']),self.apply_patch,False)
         self.line_args=bool(line_args) and allow_write
         self.register('read_image','Read PNG/JPEG/WebP as actual multimodal model input; external provider receives bytes.',schema({'path':P},['path']),self.read_image,True)
-        if allow_write and self.executor.mode!='disabled': self.register('run_command','Execute argv in configured environment. No implicit shell. This tool can modify workspace.',schema({'argv':{'type':'array','minItems':1,'maxItems':64,'items':{'type':'string','maxLength':8192}},'timeout':{'type':'integer','minimum':1,'maximum':120}},['argv']),self.run_command,False)
+        if allow_write and self.executor.mode!='disabled': self.register('run_command','Execute argv in configured environment. No implicit shell. This tool can modify workspace.'+(
+            # ADR-0017 live: a model copied a 2 GB cache into /tmp five times, not knowing each command starts with an empty one
+            ' Sandbox: every command starts with an empty /tmp and HOME (/tmp/home); only the workspace persists between commands; no network.' if self.executor.mode=='sandbox' else ''),schema({'argv':{'type':'array','minItems':1,'maxItems':64,'items':{'type':'string','maxLength':8192}},'timeout':{'type':'integer','minimum':1,'maximum':120}},['argv']),self.run_command,False)
         # Web intelligence (ADR-0010): an operator-enabled Web gateway, or the v0.2 Brave-only configuration (search_key).
         self.web,self._own_web=web,False
         if web is None and search_key:
@@ -130,7 +132,7 @@ class Tools:
                     schema({'url':{'type':'string','minLength':1,'maxLength':4096},'mode':{'enum':['auto','direct','provider']},'provider':{'enum':['auto',*self.web.providers]},'max_chars':{'type':'integer','minimum':1000,'maximum':100000},
                             'offset':{'type':'integer','minimum':0,'maximum':100_000_000},'find':{'type':'string','minLength':1,'maxLength':200}},['url']),self.web_fetch,True)
             # Real browser (P4.3, ADR-0015): same web grant and egress rule as web_fetch, applied to every page request.
-            from .browser import chrome_binary
+            from .web import chrome_binary
             from .web import WebError
             try: chrome_binary(); self.browser=None
             except WebError: pass
@@ -143,23 +145,31 @@ class Tools:
                 self.register('browser_type','Type text into the element matching a CSS selector on the open page (replaces its value); returns the page afterwards. Never type secrets.',
                     schema({'selector':{'type':'string','minLength':1,'maxLength':300},'text':{'type':'string','maxLength':2000}},['selector','text']),self.browser_type,True)
                 self.register('browser_screenshot','Screenshot of the open page (viewport), attached as an image.',schema({},[]),self.browser_screenshot,True)
-        # Android device (ADR-0011): only with an operator grant naming one adb serial and one app package.
+        # Android device (ADR-0011): only with an operator grant naming one adb serial and its apps (ADR-0017: any number).
         self.device_grant,self.device,self.audit_dir=device,None,audit_dir
         if device:
             self.device_leases=device_leases  # None: the machine-wide lease directory
             ref={'type':'string','pattern':'^e[0-9]{1,4}$'}; obs={'type':'string','pattern':'^[a-f0-9]{12}$'}
-            pkg=device['package']
-            self.register('device_screen',f'Read the screen of the authorized Android app {pkg}: one line per element (ref, class, text/label/hint, id, centre, flags) and an observation id. Act with device_tap/device_type/device_back naming that observation id. screenshot: also attach the native screenshot as model input.',
-                schema({'screenshot':{'type':'boolean'}},[]),self.device_screen,True)
+            apps=device['apps']; pkg=apps[0] if len(apps)==1 else 'the named app'
+            # which granted app a call acts on; optional while only one is granted
+            app={'app':{'enum':apps,'description':'The granted app to act on'+('' if len(apps)==1 else ' (required: '+', '.join(apps)+')')}}
+            self.register('device_screen',f'Read the screen of the authorized Android app {pkg}: one line per element (ref, class, text/label/hint, id, centre, flags) and an observation id. Act with device_tap/device_type/device_back naming that observation id (they act on that app). screenshot: also attach the native screenshot as model input.',
+                schema({**app,'screenshot':{'type':'boolean'}},[]),self.device_screen,True)
             self.register('device_tap','Tap an element of the current observation. Refused if the observation is stale, the element moved off or was disabled (STALE_ELEMENT), or another app is in front.',schema({'observation':obs,'element':ref},['observation','element']),self.device_tap,False)
             self.register('device_type','Focus a text field of the current observation, clear it and type text (A-Z a-z 0-9 space . _ @ -; at most 64 characters).',schema({'observation':obs,'element':ref,'text':{'type':'string','pattern':'^[A-Za-z0-9 ._@-]{1,64}$'}},['observation','element','text']),self.device_type,False)
             self.register('device_back','Press Back.',schema({'observation':obs},['observation']),self.device_back,False)
             if device.get('install'):
                 self.register('device_install',f'Install an APK built in the workspace onto the device. Only a build of {pkg} is accepted (package name checked); no runtime permissions are granted.',
-                    schema({'path':P},['path']),self.device_install,False)
-            self.register('device_launch',f'Start {pkg} at its launcher screen (restart: force-stop it first).',schema({'restart':{'type':'boolean'}},[]),self.device_launch,False)
+                    schema({**app,'path':P},['path']),self.device_install,False)
+            if device.get('clean_install'):  # operator grant; every call also waits for the operator's approval (below)
+                self.register('device_clean_install',f'Uninstall {pkg} (its app data on the device is LOST) and install this APK. Only for a signing-key change or a protected test that needs fresh data; every call waits for the operator\'s approval.',
+                    schema({**app,'path':P},['path']),self.device_clean_install,False)
+            if allow_write:  # ADR-0017: prototype/production screenshots as workspace files, bytes exactly as the device captured them
+                self.register('device_capture',f'Save the current screen of {pkg} as a PNG in the workspace (exactly the device capture; refused when another app is in front). For prototype and verification evidence, e.g. prototype/screens/home-empty.png. expected_sha256: "absent" for a new file, else the current file\'s SHA-256.',
+                    schema({**app,'path':P,'expected_sha256':H},['path','expected_sha256']),self.device_capture,False)
+            self.register('device_launch',f'Start {pkg} at its launcher screen (restart: force-stop it first).',schema({**app,'restart':{'type':'boolean'}},[]),self.device_launch,False)
             self.register('device_audit',f'Explore {pkg} autonomously (deterministic; destructive, paid and external actions are not executed unless the operator authorized their labels), persist states, transitions and screenshots, and return the summary and a validated PRD (stored as an artifact). Items needing judgement are listed as needs_model. audit_id resumes an interrupted audit; max_steps and max_seconds are totals for the whole audit, so a resume after budget_exhausted must pass larger values.',
-                schema({'max_steps':{'type':'integer','minimum':1,'maximum':500},'max_seconds':{'type':'integer','minimum':10,'maximum':3600},'audit_id':{'type':'string','pattern':'^[a-f0-9]{12}$'},
+                schema({**app,'max_steps':{'type':'integer','minimum':1,'maximum':500},'max_seconds':{'type':'integer','minimum':10,'maximum':3600},'audit_id':{'type':'string','pattern':'^[a-f0-9]{12}$'},
                         'inputs':{'type':'object','maxProperties':20,'additionalProperties':{'type':'string','pattern':'^[A-Za-z0-9 ._@-]{1,64}$'}}},[]),self.device_audit,False)
         # Skills (ADR-0012): approved guidance, loaded progressively; never a permission.
         self.skills=skills if skills and skills.offered else None
@@ -190,7 +200,7 @@ class Tools:
             self.index_lock=asyncio.Lock()
             self.register('index_search','Search the workspace code index (BM25 over file text). Kept current from file-change notifications; the result reports index freshness. Excludes hidden, generated, .gitignore-d and policy-denied paths; not a secret scanner.',schema({'query':S},['query']),self.index_search,True)
             self.register('find_symbol','Find definitions by exact name: Python functions/classes (AST) and JS/TS functions, classes, methods, types and module-level variables (Tree-sitter).',schema({'name':S},['name']),self.find_symbol,True)
-            from .language import Documents, Language, LspClient
+            from .index import Documents, Language, LspClient
             # Language servers may execute project code: only with an execution backend the operator enabled.
             server=LspClient(self.executor,language_server['command'],self.root,language_server['language_id'],language_server['extensions']) \
                 if language_server and self.executor.mode in ('trusted-local','sandbox') else None
@@ -202,7 +212,11 @@ class Tools:
         # Q07 operator grant: tools whose every call waits for an operator decision before any effect (kernel pause/resume).
         bad=[n for n in approve if n not in self.entries or self.entries[n][2]]
         if bad: raise ValueError(f'approval applies to available tools with effects only: {", ".join(bad)}')
-        self.approve=frozenset(approve)
+        self.approve=frozenset(approve)|({'device_clean_install'} if 'device_clean_install' in self.entries else set())
+        # ADR-0017: executables the operator excluded for this run (e.g. emulator, avdmanager, sdkmanager, adb): environment
+        # changes need a separate authorization, not a model's workaround for a failed build or device step.
+        if any(not isinstance(x,str) or not re.fullmatch(r'[A-Za-z0-9._+-]{1,64}',x) for x in deny_commands): raise ValueError('deny_commands must be executable names')
+        self.deny_commands=frozenset(deny_commands)
     async def _indexed(self,fn,arg):
         import json
         async with self.index_lock:
@@ -236,7 +250,9 @@ class Tools:
         # apply_patch grants nothing beyond write_file/edit_file (same paths, same checks): excluded for the same reason.
         return {'tools':sorted(n for n in self.entries if not n.startswith('history_') and n!='apply_patch'),'executor':self.executor.mode,'image':self.executor.image,'read_paths':list(self.executor.read_paths)} \
             | ({'device':self.device_grant} if self.device_grant else {}) | ({'skills':self.skills.fingerprint()} if getattr(self,'skills',None) else {}) \
-            | ({'approve':sorted(self.approve)} if self.approve else {}) | ({'line_arguments':True} if self.line_args else {})
+            | ({'approve':sorted(self.approve)} if self.approve else {}) | ({'line_arguments':True} if self.line_args else {}) \
+            | ({'deny_commands':sorted(self.deny_commands)} if self.deny_commands else {}) \
+            | ({'overlay_paths':list(self.executor.overlay_paths)} if getattr(self.executor,'overlay_paths',()) else {})
     def _list(self,path='.'):
         p=self.path(path); entries=[]
         for x in p.iterdir():
@@ -312,8 +328,8 @@ class Tools:
             os.replace(tmp,p)
         finally:
             if os.path.exists(tmp): os.unlink(tmp)
-    def _write(self,path,content,expected_sha256):
-        p=self.path(path); raw=content.encode('utf-8')
+    def _write(self,path,content,expected_sha256,raw=None):
+        p=self.path(path); raw=content.encode('utf-8') if raw is None else raw
         # Evaluator files, expected outcomes and reference evidence the operator protected for this run (ADR-0012).
         if any(p==x or p.is_relative_to(x) for x in self.protected): raise PolicyError('protected path: the operator reserved it for verification or evidence')
         if len(raw)>MAX_FILE: raise ValueError('file exceeds 1 MB limit')
@@ -321,7 +337,7 @@ class Tools:
         actual=hashlib.sha256(old).hexdigest() if old is not None else 'absent'
         if actual!=expected_sha256: return Result(False,f'edit conflict; expected {expected_sha256}, current {actual}. Read again before editing.',code='CONFLICT')
         # Redacted tool output must never be written back over the real secret.
-        if content.count(MARKER)>(old or b'').decode('utf-8','replace').count(MARKER):
+        if content and content.count(MARKER)>(old or b'').decode('utf-8','replace').count(MARKER):
             raise PolicyError('content contains a redaction placeholder from tool output; writing it would destroy the original value. Use edit_file on non-secret lines.')
         if old is not None and self.blobs:
             blob=self.blobs/actual
@@ -405,7 +421,7 @@ class Tools:
     def intent(self,call):
         """Journal record for a validated call, computed before any effect."""
         entry=self.entries.get(call.name)
-        effect='none' if call.error or not entry else 'read' if entry[2] else 'file_write' if call.name in ('write_file','edit_file') else 'file_patch' if call.name=='apply_patch' else 'exec'
+        effect='none' if call.error or not entry else 'read' if entry[2] else 'file_write' if call.name in ('write_file','edit_file','device_capture') else 'file_patch' if call.name=='apply_patch' else 'exec'
         i={'call_id':call.id,'name':call.name,'effect':effect,'args_digest':hashlib.sha256(json.dumps(call.arguments,sort_keys=True).encode()).hexdigest()}
         if effect=='file_write':
             i['path']=call.arguments.get('path'); i['before']=call.arguments.get('expected_sha256')
@@ -506,6 +522,16 @@ class Tools:
         # sent 15 times, 60 s each). Refused before it starts, with the way to do what it was presumably for.
         if any(a in ('/dev/stdin','/proc/self/fd/0','-') for a in argv[1:]) or (len(argv)==1 and os.path.basename(argv[0]) in ('cat','tee','python3','python','sh','bash')):
             return Result(False,'Not run: commands get no standard input here, so this would only wait until its timeout. To create or change a file, use write_file or edit_file (content_lines); to run a script, write it to a file first and pass its path.',code='INVALID_ARGUMENT')
+        # ADR-0017 live (Mistral Large 4, Q1): 37 of 123 calls packed several arguments into one string (`-n", "-e", "x`) or used shell
+        # operators in an argv that runs no shell; each ran, failed confusingly and was retried. Refused before running, with the fix.
+        if (m:=next((x for x in argv[1:] if re.match(r'[^"]*",\s*"',x)),None)):
+            return Result(False,f'Not run: the argument {m[:80]!r} contains `", "`, so several arguments were encoded into one string. Give each argument as its own array item, e.g. ["grep", "-n", "Unresolved", "FILE"].',code='INVALID_ARGUMENT')
+        if os.path.basename(argv[0]) not in ('sh','bash','dash') and (ops:=sorted({x for x in argv[1:] if x in ('|','>','>>','<','&&','||','2>&1')})):
+            return Result(False,f'Not run: {" ".join(ops)} are shell operators, but argv is executed directly without a shell. Use ["sh", "-c", "<the whole command line>"] for pipes and redirection.',code='INVALID_ARGUMENT')
+        # Every word of the argv is checked, so `bash -c "... /sdk/emulator/emulator -avd x"` is caught as well (ADR-0016 3r live).
+        hit=sorted(self.deny_commands.intersection(os.path.basename(w) for w in re.split(r'[\s;&|()`<>"\'=]+',' '.join(argv)) if w)) if self.deny_commands else []
+        if hit: return Result(False,f'Not run: {", ".join(hit)} is excluded from this run by the operator. Changing the execution environment (emulators, SDK or toolchain installs, direct device commands) needs a separate operator authorization. '
+                              'Device work goes through the device_* tools. If the approved build or device step cannot work, stop and report the exact blocker with its output.',code='DENIED')
         r=await self.executor.run(argv,timeout)
         capability=self.resolver.by_executable(argv[0]) if r.code=='DEPENDENCY_MISSING' and self.resolver else None
         if not capability: return r
@@ -526,7 +552,7 @@ class Tools:
     async def web_fetch(self,url,mode='auto',provider='auto',max_chars=20000,offset=0,find=None): return await self._web(self.web.fetch(url,mode,provider,max_chars,offset,find))
     def _browser(self):
         if self.browser is None:
-            from .browser import Browser
+            from .web import Browser
             self.browser=Browser()
         return self.browser
     async def browser_open(self,url,max_chars=20000): return await self._web(self._browser().open(url,max_chars))
@@ -552,14 +578,21 @@ class Tools:
         from .device import AndroidDevice
         if self.device is None:
             rid=self.history_source[1] if self.history_source else None
-            self.device=await AndroidDevice(self.device_grant['serial'],self.device_grant['package'],self.device_leases,{'run_id':rid}).open()
+            self.device=await AndroidDevice(self.device_grant['serial'],self.device_grant['apps'][0],self.device_leases,{'run_id':rid}).open()
         return self.device
-    async def _device(self,coro_fn):
+    async def _device(self,coro_fn,app=None,current=False):
+        """current: act on the app of the current observation (tap, type, back); otherwise on `app`, which must be named while several are granted."""
         from .device import DeviceError
-        codes={'STALE_SCREEN':'CONFLICT','STALE_ELEMENT':'CONFLICT','STALE_TARGET':'CONFLICT','DEVICE_BUSY':'CONFLICT','UNAVAILABLE':'NETWORK_ERROR'}
-        try: return await coro_fn(await self._dev())
+        codes={'STALE_SCREEN':'CONFLICT','STALE_ELEMENT':'CONFLICT','STALE_TARGET':'CONFLICT','DEVICE_BUSY':'CONFLICT','SIGNATURE_MISMATCH':'CONFLICT','UNAVAILABLE':'NETWORK_ERROR'}
+        apps=self.device_grant['apps']
+        if app is None and len(apps)>1 and not current: return Result(False,f'name the app: one of {", ".join(apps)}',code='INVALID_ARGUMENT')
+        if app is not None and app not in apps: return Result(False,f'{app} is not granted (granted: {", ".join(apps)})',code='DENIED')
+        try:
+            d=await self._dev()
+            if not current: await d.use(app or apps[0])
+            return await coro_fn(d)
         except DeviceError as e: return Result(False,f'{e.code}: {e}',code=codes.get(e.code,e.code if e.code in ERROR_CODES else 'INTERNAL'))
-    async def device_screen(self,screenshot=False):
+    async def device_screen(self,screenshot=False,app=None):
         from .device import compact
         async def go(d):
             o=await d.observe(screenshot)
@@ -575,25 +608,35 @@ class Tools:
                 return Result(False,head+': a system window is in front. Try device_back or device_launch once; if it stays, the operator must unlock or clear the device (do not wait and retry).',
                               code='DEVICE_BLOCKED',observation=prov)
             return Result(True,head+('\n'+compact(o['elements']) if d.in_app(o) else ''),img if d.in_app(o) else None,observation=prov,artifact=sha if d.in_app(o) else None)
-        return await self._device(go)
+        return await self._device(go,app)
     async def device_tap(self,observation,element):
         async def go(d): e=await d.tap(observation,element); return Result(True,f'tapped {element} at {e["at"][0]},{e["at"][1]}; observe again')
-        return await self._device(go)
+        return await self._device(go,current=True)
     async def device_type(self,observation,element,text):
         async def go(d): await d.type_text(observation,element,text); return Result(True,f'typed into {element}; observe again')
-        return await self._device(go)
+        return await self._device(go,current=True)
     async def device_back(self,observation):
         async def go(d): await d.key(observation,'back'); return Result(True,'pressed Back; observe again')
-        return await self._device(go)
-    async def device_install(self,path):
+        return await self._device(go,current=True)
+    async def device_capture(self,path,expected_sha256,app=None):
+        if not path.endswith('.png'): return Result(False,'path must end in .png',code='INVALID_ARGUMENT')
+        async def go(d):
+            o=await d.observe(True)
+            if not d.in_app(o): return Result(False,f'{o["package"] or "a system window"} is in front, not {d.package}: nothing captured',code='DEVICE_BLOCKED' if o['package'] is None else 'CONFLICT')
+            r=await self._mutate(self._write,path=path,content='',expected_sha256=expected_sha256,raw=o['png'])
+            if r.ok: r.text=f'captured observation {o["id"]} ({o["activity"]}) to {path}; '+r.text
+            return r
+        return await self._device(go,app)
+    async def device_clean_install(self,path,app=None): return await self.device_install(path,clean=True,app=app)
+    async def device_install(self,path,clean=False,app=None):
         p=self.path(path)
         if not p.is_file() or p.suffix!='.apk' or p.stat().st_size>300_000_000: return Result(False,'path must be an .apk file in the workspace (at most 300 MB)',code='INVALID_ARGUMENT')
-        async def go(d): v=await d.install(p); n=getattr(d,'signing_note',''); return Result(True,f'installed {path} ({", ".join(v)})'+(f'; {n}' if n else '')+'; launch it with device_launch')
-        return await self._device(go)
-    async def device_launch(self,restart=False):
-        async def go(d): await d.launch(restart); return Result(True,'launched; observe the screen')
-        return await self._device(go)
-    async def device_audit(self,max_steps=None,max_seconds=None,audit_id=None,inputs=None):
+        async def go(d): v=await d.install(p,clean); n=getattr(d,'signing_note',''); return Result(True,f'installed {path} ({", ".join(v)})'+(f'; {n}' if n else '')+'; launch it with device_launch')
+        return await self._device(go,app)
+    async def device_launch(self,restart=False,app=None):
+        async def go(d): await d.launch(restart); return Result(True,f'launched {d.package}; observe the screen')
+        return await self._device(go,app)
+    async def device_audit(self,max_steps=None,max_seconds=None,audit_id=None,inputs=None,app=None):
         from .audit import Explorer
         from .prd import generate
         if not self.history_source: return Result(False,'device_audit runs inside a run (its state database holds the audit)',code='UNSUPPORTED')
@@ -612,10 +655,16 @@ class Tools:
                 n=state.db.execute('SELECT count(*) FROM audit_states WHERE audit_id=?',(ex.id,)).fetchone()[0]
                 raise DeviceError(e.code,f'{e} (audit {ex.id} so far: {ex.stats["steps"]} steps, {n} states; resume with the same audit_id)') from None
             r=generate(state.db,ex.id)
-            sha=self._store(r['markdown'].encode(),'text/markdown')
+            sha=self._store(r['prd1'].encode(),'text/markdown'); sha2=self._store(r['prd2'].encode(),'text/markdown')
             needs=[json.loads(x)['needs_model'] for (x,) in state.db.execute("SELECT detail FROM audit_events WHERE audit_id=? AND detail LIKE '%needs_model%'",(ex.id,))]
-            return Result(True,json.dumps({**summary,'prd_artifact':sha,'prd_problems':r['problems'],'needs_model':needs},ensure_ascii=False),artifact=sha)
-        return await self._device(go)
+            # ADR-0017: the audit's own record reaches the workspace as files (journaled writes), so PRD synthesis cites it, never retypes it
+            files={}
+            for name,text in (('REFERENCE-PRD-1.md',r['prd1']),('REFERENCE-PRD-2.md',r['prd2']),('EVIDENCE.md',r['evidence'])):
+                p=f'audit/{d.package}/{name}'; q=self.path(p)
+                w=await self._mutate(self._write,path=p,content=text,expected_sha256=hashlib.sha256(q.read_bytes()).hexdigest() if q.is_file() else 'absent')
+                files[p]='written' if w.ok else w.text
+            return Result(True,json.dumps({**summary,'prd_artifact':sha,'prd2_artifact':sha2,'prd_problems':r['problems'],'needs_model':needs,'files':files},ensure_ascii=False),artifact=sha)
+        return await self._device(go,app)
     async def invoke(self,call):
         r=await self._invoke(call)
         # Redact before truncation so a secret is never split across the cut; applies to errors too.

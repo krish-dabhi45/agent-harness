@@ -15,8 +15,12 @@ from .device import AD_TEXT, ad_element, element_key
 from . import design
 from .audit import DENY
 
-SECTIONS = ['App', 'Feature inventory', 'User journeys', 'Screen specifications', 'Screen design', 'Functional requirements', 'Business rules',
-            'Data lifecycle', 'Exceptional states', 'Acceptance criteria', 'Traceability', 'Unresolved behavior', 'Sources']
+SECTIONS = ['App', 'Feature inventory', 'Onboarding', 'User journeys', 'Navigation flow', 'Screen specifications', 'Screen design', 'Functional requirements',
+            'Business rules', 'Data lifecycle', 'Exceptional states', 'Acceptance criteria', 'Traceability', 'Unresolved behavior', 'Sources']
+# PRD-1: what the app does. PRD-2: what each screen holds, how screens connect, and the first-launch intro. App and Sources head both.
+PRD1 = ['App', 'Feature inventory', 'Functional requirements', 'Business rules', 'Data lifecycle', 'Exceptional states', 'Acceptance criteria', 'Traceability',
+        'Unresolved behavior', 'Sources']
+PRD2 = ['App', 'Onboarding', 'User journeys', 'Navigation flow', 'Screen specifications', 'Screen design', 'Sources']
 NO_TAG = {'App', 'Traceability', 'Sources'}
 TAG = re.compile(r'\[(observed|inferred|advertised|proposed|inaccessible): ([^\]]+)\]')
 ID = re.compile(r'\b([SEBFPD]\d{2,})\b')
@@ -153,14 +157,16 @@ class Prd:
             if len(variants) > 1: A['Screen specifications'].append(f'- {len(variants)} observed variants of this screen (controls shown, enabled or checked differ) [observed: {sid[sc]}]')
         self._design(screens, own, sid)
         # Transitions, features, requirements
-        start = next((s for s in self.states if self._own(s)), None)
+        start = next((a for _, a, _, _, mode, _ in self.steps if mode in ('explore', 'navigate') and self._own(a)), None) or next((s for s in self.states if self._own(s)), None)
         fr = 0; seen = set()
         for n, a, ev, b, mode, eff in self.steps:
             if mode not in ('explore', 'navigate') or not self._own(a) or (scr(a), ev, scr(b)) in seen: continue
             seen.add((scr(a), ev, scr(b)))
             eid = self._add('E', (scr(a), ev, scr(b)), {'step': n, 'from': scr(a), 'event': ev, 'to': scr(b), 'effect': eff})
             if eff.get('left_app'): out = f'leaves the app (foreground: {scr(b)})'
-            elif scr(b) != scr(a): out = f'opens {scr(b)} [{sid.get(scr(b), "")}]'.replace(' []', '')
+            elif scr(b) != scr(a):
+                out = f'opens {scr(b)} [{sid.get(scr(b), "")}]'.replace(' []', '')
+                if scr(b) in sid: A['Navigation flow'].append(f'- {scr(a)} [{sid[scr(a)]}] → {scr(b)} [{sid[scr(b)]}]: {self.label(ev)} [observed: {eid}]')
             else: out = self.effect(eff)
             fr += 1
             line = f'{self.label(ev)} on {scr(a)} → {out}'
@@ -175,7 +181,12 @@ class Prd:
                 A['Exceptional states'].append(f'- {scr(a)}: {self.label(ev)} with {q(eff.get("value"))} did not keep the text (field shows {q(eff["input_rejected"])}) [observed: {eid}]')
         if not A['Exceptional states']:
             A['Exceptional states'].append(f'- No error message appeared in the explored states [observed: {", ".join(list(sid.values())[:3])}]')
+        if not A['Navigation flow']:
+            A['Navigation flow'].append(f'- No event opened another screen of the app in the explored states [observed: {", ".join(list(sid.values())[:3])}]')
+        self._onboarding(sid)
         self._journeys(start, sid)
+        if not A['User journeys'] and start in self.states:
+            A['User journeys'].append(f'- No journey from {scr(start)} to another screen was observed by exploration [observed: {sid[scr(start)]}]')
         self._rules(sid)
         self._lifecycle(sid)
         self._unresolved(sid)
@@ -248,10 +259,37 @@ class Prd:
                 if k is not None and not any(c[1].startswith('type:') for c in cut[k:]): cut = cut[:k]
                 cut.append(st)
             # a path through a window outside the app (an ad, another app) is not an observed in-app journey: not listed
-            if any(x not in self.states or y not in self.states for x, _, y in cut): continue
+            if not cut or any(x not in self.states or y not in self.states for x, _, y in cut): continue  # reached only by a relaunch or the first-launch probe
             ids = [self._add('E', (self.states[x]['screen'], e2, self.states[y]['screen']), {'from': self.states[x]['screen'], 'event': e2, 'to': self.states[y]['screen']}) for x, e2, y in cut]
             path = ' → '.join(f'{self.label(e2)} ({self.states[y]["screen"]})' for _, e2, y in cut)
             self.lines['User journeys'].append(f'- Reach {sc} from {root}: {path} [observed: {", ".join(dict.fromkeys(ids))}]')
+
+    def _onboarding(self, sid):
+        """First-launch intro from the operator's first-launch probe (audit.Explorer.first_launch); without it, unknown."""
+        O, fl = self.lines['Onboarding'], self.stats.get('first_launch')
+        if not fl:
+            bid = self._add('B', 'first_launch', {'reason': 'the audit kept the app data (no --audit-first-launch), so a first-launch intro was not shown'})
+            O.append(f'- First launch was not audited: the app kept its data, so an intro shown only on first launch was not observed [inaccessible: {bid}]'); return
+        scr = lambda s: self.states[s]['screen'] if s in self.states else 'another app'
+        eid = lambda a, ev, b: self._add('E', (scr(a), ev, scr(b)), {'from': scr(a), 'event': ev, 'to': scr(b)})
+        fs = scr(fl['fresh'])
+        O.append(f'- With the app data cleared, a cold launch opened {fs} [{sid[fs]}] [observed: {sid[fs]}]' if fs in sid else
+                 f'- With the app data cleared, a cold launch opened {fs} [observed: {eid("app restart", "launch:fresh", fl["fresh"])}]')
+        for i, (a, ev, b, shown, control) in enumerate(fl['walk'], 1):  # texts as the probe saw each page (pages may share one state)
+            what = f' showing {", ".join(q(x) for x in shown if x != control)}' if any(x != control for x in shown) else ''
+            O.append(f'- Intro step {i}: {scr(a)}{what}; tap {q(control)} → {scr(b)} [observed: {eid(a, ev, b)}]')
+        rel = eid(fl['walk'][-1][2] if fl['walk'] else fl['fresh'], 'launch:relaunch', fl['relaunch'])
+        n = len(fl['walk'])
+        O.append({'once': f'- Shown once: after the intro reached {scr(fl["relaunch"])}, a force-stop and relaunch with the data kept opened {scr(fl["relaunch"])} directly, not the intro [observed: {rel}]',
+                  'no_intro': f'- No first-launch screen: with the data cleared and after a relaunch with the data kept, the app opened {scr(fl["relaunch"])} both times [observed: {rel}]',
+                  'repeats': f'- After {n} forward tap{"s" * (n != 1)}, a force-stop and relaunch with the data kept opened {scr(fl["fresh"])} again, the first-launch screen [observed: {rel}]',
+                  'unresolved': f'- After {n} forward tap{"s" * (n != 1)}, a relaunch with the data kept opened {scr(fl["relaunch"])}, which the intro walk did not reach [observed: {rel}]'}[fl['result']])
+        if fl['result'] in ('repeats', 'unresolved'):
+            bid = self._add('B', 'intro_end', {'reason': f'no forward control was found after {n} steps or the walk ended elsewhere; whether the intro shows once is unknown'})
+            self.lines['Unresolved behavior'].append(f'- Whether the first-launch intro is shown only once is not established by the audit [inaccessible: {bid}]')
+        back = eid(fl['relaunch'], 'key:back', fl['back_to'] or 'another app')
+        to = 'leaves the app' if not fl['back_to'] else f'opens {scr(fl["back_to"])}' + (', an intro page' if fl['back_to'] in fl['intro'] else '')
+        O.append(f'- press Back on {scr(fl["relaunch"])} after the relaunch → {to} [observed: {back}]')
 
     def _rules(self, sid):
         """State-dependent controls seen in same-screen effects: enabling after typing, showing/hiding on a toggle."""
@@ -402,10 +440,10 @@ class Prd:
         U.append(f'- Storage location, accounts and any server-side behaviour are not observable from the device UI and are not specified [inaccessible: {bid}]')
 
     # ── rendering ──
-    def markdown(self):
-        out = [f'# PRD — {self.name}', '', 'Standing of each requirement: observed = seen on the device; inferred = derived from observations; '
+    def markdown(self, sections=SECTIONS, title='PRD'):
+        out = [f'# {title} — {self.name}', '', 'Standing of each requirement: observed = seen on the device; inferred = derived from observations; '
                'advertised = public web text (not verified); proposed = a recorded design decision; inaccessible = not exercised.', '']
-        for s in SECTIONS: out += [f'## {s}', *self.lines[s], '']
+        for s in sections: out += [f'## {s}', *self.lines[s], '']
         return '\n'.join(out)
 
     def evidence_md(self):
@@ -418,7 +456,7 @@ class Prd:
     def corpus(self):
         """Every text the device showed or the audit typed, for quote checks."""
         t = [e.get(k) for st in self.states.values() for e in st['elements'] for k in ('text', 'label', 'hint') if e.get(k)]
-        t += [st['screen'] for st in self.states.values()] + list(self.stats.get('entered', {})) + [eff['value'] for *_, eff in self.steps if 'value' in eff] + [r.get('title') or '' for r in self.research]
+        t += [st['screen'] for st in self.states.values()] + list(self.stats.get('entered', {})) + [x for w in self.stats.get('first_launch', {}).get('walk', []) for x in w[3] + [w[4]]] + [eff['value'] for *_, eff in self.steps if 'value' in eff] + [r.get('title') or '' for r in self.research]
         return norm(' \u0001 '.join(map(str, t))).replace('"', "'").lower()  # q() writes inner double quotes as single
 
     def structured(self):
@@ -473,4 +511,97 @@ def check(prd_md, evidence_md, corpus, redesign=True):
 def generate(db, audit_id, name=None, research=(), artifacts=None):
     p = Prd(db, audit_id, name, research, artifacts).build()
     md, ev = p.markdown(), p.evidence_md()
-    return {'markdown': md, 'evidence': ev, 'structured': p.structured(), 'problems': check(md, ev, p.corpus())}
+    return {'markdown': md, 'evidence': ev, 'structured': p.structured(), 'problems': check(md, ev, p.corpus()),  # validated whole: ids cited across both
+            'prd1': p.markdown(PRD1, 'PRD-1 · functional'), 'prd2': p.markdown(PRD2, 'PRD-2 · design and navigation')}
+
+# ── ADR-0017: the target PRD pair (synthesized from one or more audits), validated deterministically ──
+# PRD-1 (functional authority)   ## Requirements:        - R-01 · <title> · mandatory|optional · <DECISION> [evidence: <ref:>E04, S02] or [rationale: <text>]
+#                                ## Acceptance criteria: - R-01: <independently checkable criterion>
+# PRD-2 (UX authority)           ## Screen inventory:     - SCR-01 · <name> · states: default, empty, error   (the first screen is the start)
+#                                ## Background behaviour: - BG-01 · <what runs without a screen>
+#                                ## Navigation graph:     - SCR-01 -> SCR-02 · <trigger>
+#                                ## Requirement mapping:  | R-01 | SCR-01/empty, BG-01 |
+# Screen and component counts are free: functional parity is required for the selected requirements, structural parity is not.
+DECISIONS = ('RETAIN', 'MERGE', 'ENHANCE', 'REPLACE_UX', 'PROPOSE', 'UNKNOWN', 'EXCLUDE')
+REQ = re.compile(r'^\s*-\s+(R-\d{2,})\s+·\s+(.+?)\s+·\s+(mandatory|optional)\s+·\s+([A-Z_]+)\s*(.*)$')
+SCREEN = re.compile(r'^\s*-\s+(SCR-\d{2,})\s+·\s+([^·]+?)(?:\s+·\s+states:\s*(.+))?\s*$')
+
+def _sections(md):
+    return {p.split('\n', 1)[0].strip(): (p.split('\n', 1)[1] if '\n' in p else '').split('\n') for p in re.split(r'^## +', md, flags=re.M)[1:]}
+
+def check_pair(prd1_md, prd2_md, evidence_ids=None, mandatory_in_all=False):
+    """Problems with a target PRD-1/PRD-2 pair, plus what the operator must see (exclusions, unknowns). evidence_ids: the
+    audit evidence ids that exist (with an optional '<reference>:' prefix for multi-reference synthesis); None skips that check.
+    mandatory_in_all: a mandatory requirement must cite evidence from every reference (the operator's 'common to all apps')."""
+    refs = sorted({i.split(':', 1)[0] for i in evidence_ids or () if ':' in i})
+    bad, a, b = [], _sections(prd1_md), _sections(prd2_md)
+    for name, have in (('PRD-1', a), ('PRD-2', b)):
+        for s in (('Requirements', 'Acceptance criteria') if name == 'PRD-1' else ('Screen inventory', 'Navigation graph', 'Requirement mapping')):
+            if not any(x.strip() for x in have.get(s, ())): bad.append(f'{name}: section "## {s}" missing or empty')
+    reqs = {}
+    for line in a.get('Requirements', ()):
+        if not line.strip().startswith('-'): continue
+        m = REQ.match(line)
+        if not m: bad.append(f'PRD-1 Requirements: "{line.strip()[:80]}" is not "- R-nn · title · mandatory|optional · DECISION [evidence: …] or [rationale: …]"'); continue
+        rid, _, need, dec, rest = m.groups()
+        if rid in reqs: bad.append(f'{rid}: defined twice')
+        if dec not in DECISIONS: bad.append(f'{rid}: decision {dec} is not one of {", ".join(DECISIONS)}')
+        ev = re.search(r'\[evidence:\s*([^\]]+)\]', rest); why = re.search(r'\[rationale:\s*([^\]]*\S[^\]]*)\]', rest)
+        if not ev and not why: bad.append(f'{rid}: {dec} cites neither evidence nor a product rationale')
+        if ev and evidence_ids is not None:
+            for ref in (x.strip() for x in ev.group(1).split(',')):
+                if ref in evidence_ids: continue
+                # ADR-0017 live: prose inside the list was reported as unknown evidence, which read as invented ids
+                bad.append(f'{rid}: cites {ref}, which no audit evidence defines' if re.fullmatch(r'(?:[\w-]+:)?[A-Z]\d{2,}', ref) else
+                           f'{rid}: [evidence: …] holds text, not only ids ({ref[:60]!r}); list ids separated by commas and explain in [rationale: …]')
+        if mandatory_in_all and need == 'mandatory' and (gap := [r for r in refs if not ev or not any(x.strip().startswith(r + ':') for x in ev.group(1).split(','))]):
+            bad.append(f'{rid}: mandatory, but cites no evidence from {", ".join(gap)} (mandatory = observed in every reference app; otherwise optional)')
+        if need == 'mandatory' and dec in ('UNKNOWN', 'EXCLUDE'): bad.append(f'{rid}: an {dec} requirement cannot be mandatory (verify it, or exclude it with the operator)')
+        reqs[rid] = (need, dec)
+    crit = {m.group(1) for line in a.get('Acceptance criteria', ()) if (m := re.match(r'^\s*-\s+(R-\d{2,}):\s*\S', line))}
+    bad += [f'{r}: mandatory without an acceptance criterion' for r, (n, _) in reqs.items() if n == 'mandatory' and r not in crit]
+    screens = {}
+    for line in b.get('Screen inventory', ()):
+        if line.strip().startswith('-'):
+            if (m := SCREEN.match(line)): screens[m.group(1)] = {s.strip() for s in (m.group(3) or 'default').split(',') if s.strip()}
+            else: bad.append(f'PRD-2 Screen inventory: "{line.strip()[:80]}" is not "- SCR-nn · name · states: …"')
+    bg = {m.group(1) for line in b.get('Background behaviour', ()) if (m := re.match(r'^\s*-\s+(BG-\d{2,})\s+·\s+\S', line))}
+    edges = [m.groups() for line in b.get('Navigation graph', ()) if (m := re.match(r'^\s*-\s+(SCR-\d{2,})\s+->\s+(SCR-\d{2,})', line))]
+    bad += [f'navigation {x} -> {y}: {z} is not in the screen inventory' for x, y in edges for z in (x, y) if z not in screens]
+    if screens:
+        seen, todo = set(), [next(iter(screens))]
+        while todo:
+            s = todo.pop()
+            if s not in seen: seen.add(s); todo += [y for x, y in edges if x == s]
+        bad += [f'{s}: not reachable from the start screen {next(iter(screens))}' for s in screens if s not in seen]
+    mapped = {}
+    for line in b.get('Requirement mapping', ()):
+        cells = [c.strip() for c in line.strip().strip('|').split('|')]
+        if len(cells) < 2 or not re.fullmatch(r'R-\d{2,}', cells[0]): continue
+        if cells[0] not in reqs: bad.append(f'mapping names {cells[0]}, which PRD-1 does not define')
+        for t in filter(None, (x.strip() for x in cells[1].split(','))):
+            scr, _, state = t.partition('/')
+            if scr in bg and not state: mapped.setdefault(cells[0], []).append(t)
+            elif scr not in screens: bad.append(f'{cells[0]} maps to {t}: no such screen or background behaviour')
+            elif state and state not in screens[scr]: bad.append(f'{cells[0]} maps to {t}: {scr} has no state "{state}"')
+            else: mapped.setdefault(cells[0], []).append(t)
+    bad += [f'{r}: mandatory but mapped to no screen, state or background behaviour' for r, (n, _) in reqs.items() if n == 'mandatory' and r not in mapped]
+    by = lambda d: sorted(r for r, (_, x) in reqs.items() if x == d)
+    return {'problems': bad, 'valid': not bad, 'requirements': len(reqs), 'mandatory': sum(n == 'mandatory' for n, _ in reqs.values()),
+            'screens': len(screens), 'states': sum(map(len, screens.values())), 'background': len(bg),
+            'operator_review': {'excluded': by('EXCLUDE'), 'unknown': by('UNKNOWN'), 'proposed': by('PROPOSE')},
+            'note': 'structural validity only: it does not prove the requirements cover the product'}
+
+if __name__ == '__main__':
+    import argparse
+    ap = argparse.ArgumentParser(description='Validate a target PRD-1/PRD-2 pair (ADR-0017)')
+    ap.add_argument('--mandatory-in-all', action='store_true', help='every mandatory requirement cites evidence from every REF')
+    ap.add_argument('prd1'); ap.add_argument('prd2'); ap.add_argument('--evidence', action='append', default=[], metavar='[REF=]EVIDENCE.md', help='audit evidence file; REF= prefixes its ids for multi-reference synthesis')
+    x = ap.parse_args(); ids = None
+    if x.evidence:
+        ids = set()
+        for e in x.evidence:
+            ref, _, f = e.rpartition('=') if '=' in e else ('', '', e)
+            ids |= {f'{ref}:{i}' if ref else i for i in ID_LINE.findall(Path(f).read_text(encoding='utf-8'))}
+    r = check_pair(Path(x.prd1).read_text(encoding='utf-8'), Path(x.prd2).read_text(encoding='utf-8'), ids, x.mandatory_in_all)
+    print(json.dumps(r, indent=1)); raise SystemExit(0 if r['valid'] else 1)

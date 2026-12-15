@@ -74,7 +74,8 @@ def test_arguments_reaching_the_device_shell_are_validated(tmp_path):
         assert e.value.code == 'INVALID_ARGUMENT'
     with pytest.raises(ValueError): device_grant({'serial': 'emulator-5554', 'package': 'not a package'})
 
-def test_other_automation_is_reported_never_terminated(tmp_path):
+def test_other_automation_is_reported_never_terminated(tmp_path, monkeypatch):
+    monkeypatch.setattr(dev, 'host_maestro_clients', lambda: [4321])  # a Maestro client on this machine owns the driver
     d = AndroidDevice('emulator-5554', PKG, tmp_path, {}); sent = []
     async def sh(cmd, **kw):
         sent.append(cmd)
@@ -86,6 +87,15 @@ def test_other_automation_is_reported_never_terminated(tmp_path):
     d.driver_pid = '77'  # the driver this run started is not foreign
     sent.clear(); d._sh = lambda cmd, **kw: _ps_only_driver(cmd, sent)
     assert asyncio.run(d._refuse_foreign(driver_too=True)) == '77'
+
+def test_an_ownerless_driver_left_by_a_dropped_connection_is_stopped(tmp_path, monkeypatch):
+    """ADR-0017 live: after the phone's USB dropped, the earlier run's on-device driver stayed and every device call of the
+    next run was DEVICE_BUSY (the agent slept and retried). With no Maestro client on this machine it has no owner."""
+    monkeypatch.setattr(dev, 'host_maestro_clients', lambda: [])
+    d = AndroidDevice('emulator-5554', PKG, tmp_path, {}); sent = []
+    d._sh = lambda cmd, **kw: _ps_only_driver(cmd, sent)
+    assert asyncio.run(d._refuse_foreign(driver_too=True)) is None
+    assert sent[-1] == 'am force-stop dev.mobile.maestro', sent
 
 async def _ps_only_driver(cmd, sent):
     sent.append(cmd); return '  PID ARGS\n 77 dev.mobile.maestro\n'
@@ -139,6 +149,7 @@ class SimDevice:
         s.last = {'id': f'{s.n:012x}', 'package': pkg, 'activity': act, 'elements': els, 'state': signature((pkg, act), els), 'raw': {'n': s.n}, 'mono': 0}
         return s.last
     def in_app(s, o): return o['package'] == PKG
+    async def use(s, package): assert package == s.package, package; return s
     async def screenshot(s): return b'\x89PNG\r\n\x1a\nsim'
     def _el(s, obs_id, ref):
         if not s.last or s.last['id'] != obs_id: raise DeviceError('STALE_SCREEN', 'stale')
@@ -198,6 +209,56 @@ def test_explorer_covers_the_app_blocks_unauthorized_and_writes_a_valid_prd(tmp_
     # persisted: every step, every state's hierarchy and screenshot are in SQLite / the artifact store
     n = st.db.execute('SELECT count(*) FROM audit_steps WHERE audit_id=?', (ex.id,)).fetchone()[0]
     assert n == r['stats']['steps'] and all(st.artifacts.get(h) for (h,) in st.db.execute('SELECT screenshot FROM audit_states WHERE audit_id=?', (ex.id,)))
+
+class IntroSim(SimDevice):
+    """The notes app with a three-page first-launch intro. keeps_flag=False: the app forgets it was shown (a defect)."""
+    PAGES = [('Write it down', 'Next'), ('Find it later', 'Next'), ('Your notes stay here', 'Get started')]
+    def __init__(s, keeps_flag=True, **kw): super().__init__(**kw); s.first, s.keeps_flag, s.cleared = False, keeps_flag, 0
+    async def clear_data(s): s.cleared += 1; s.notes, s.first = [], True
+    async def launch(s, restart=False):
+        if restart or not s.stack: s.stack = [{'name': 'Intro', 'page': 0}] if s.first else [{'name': 'Home'}]
+    def _els(s):
+        t = s._top()
+        if t['name'] != 'Intro': return super()._els()
+        title, button = s.PAGES[t['page']]
+        return [{'ref': 'e1', 'cls': 'TextView', 'rid': f'{PKG}:id/intro_title', 'text': title, 'flags': [], 'bounds': [0, 0, 100, 90], 'at': [50, 45]},
+                {'ref': 'e2', 'cls': 'Button', 'rid': f'{PKG}:id/intro_next', 'text': button, 'flags': ['clickable'], 'bounds': [0, 100, 100, 190], 'at': [50, 145]}]
+    async def tap(s, obs_id, ref):
+        t = s._top()
+        if t['name'] != 'Intro': return await super().tap(obs_id, ref)
+        e = s._el(obs_id, ref); s.last = None; s.stats['actions'] += 1
+        if t['page'] < 2: t['page'] += 1
+        else: s.first = not s.keeps_flag; s.stack = [{'name': 'Home'}]  # finishing replaces the intro: Back on Home leaves the app
+        return e
+
+def test_first_launch_probe_records_a_single_time_intro_in_prd2(tmp_path):
+    sim = IntroSim(); st, ex = explore(tmp_path, sim, allow=[r'^Delete$'], first_launch=True)
+    r = asyncio.run(ex.run()); fl = r['stats']['first_launch']
+    assert sim.cleared == 1 and r['status'] == 'completed' and fl['result'] == 'once' and len(fl['walk']) == 3 and fl['back_to'] is None
+    p = generate(st.db, ex.id, 'Notes'); assert p['problems'] == [], p['problems']
+    prd2 = p['prd2'].split('## Onboarding')[1].split('## ')[0]
+    assert 'Intro step 1: IntroActivity showing "Write it down"; tap "Next" → IntroActivity' in prd2
+    assert 'Intro step 3: IntroActivity showing "Your notes stay here"; tap "Get started" → HomeActivity' in prd2
+    assert 'Shown once: after the intro reached HomeActivity, a force-stop and relaunch with the data kept opened HomeActivity directly' in prd2
+    assert 'press Back on HomeActivity after the relaunch → leaves the app' in prd2
+    assert '## Navigation flow' in p['prd2'] and '## Functional requirements' not in p['prd2'] and '## Onboarding' not in p['prd1']
+    assert 'Reach EditorActivity from HomeActivity' in p['prd2'], 'journeys start where exploration starts, not on the intro'
+    # a resume does not clear the data again
+    asyncio.run(Explorer(sim, st, ex.id, {'settle': 0, 'first_launch': True, 'max_steps': r['stats']['steps'] + 5}).run()) if r['status'] != 'completed' else None
+    assert sim.cleared == 1
+
+def test_an_intro_that_comes_back_after_relaunch_is_reported_not_called_once(tmp_path):
+    sim = IntroSim(keeps_flag=False); st, ex = explore(tmp_path, sim, allow=[r'^Delete$'], first_launch=True, max_steps=40)
+    fl = asyncio.run(ex.run())['stats']['first_launch']
+    assert fl['result'] == 'repeats'
+    p = generate(st.db, ex.id, 'Notes'); assert p['problems'] == [], p['problems']
+    assert 'After 3 forward taps, a force-stop and relaunch with the data kept opened IntroActivity again' in p['prd2']
+    assert 'Whether the first-launch intro is shown only once is not established' in p['prd1']
+
+def test_without_the_operator_flag_the_data_is_kept_and_onboarding_is_unknown(tmp_path):
+    sim = IntroSim(); st, ex = explore(tmp_path, sim, allow=[r'^Delete$'])
+    asyncio.run(ex.run()); p = generate(st.db, ex.id, 'Notes')
+    assert sim.cleared == 0 and p['problems'] == [] and 'First launch was not audited' in p['prd2']
 
 def test_destructive_action_without_authorization_stays_unexercised(tmp_path):
     sim = SimDevice(); st, ex = explore(tmp_path, sim)
@@ -324,6 +385,34 @@ def test_navigation_scrolls_back_through_identical_rows(tmp_path):
     assert {'FINISH', 'EXTRA'} <= set(sim.log2), 'the second button needed navigating back down the list'
     assert r['status'] == 'completed' and r['events'].get('unreachable', 0) == 0
 
+def test_a_relaunch_after_a_stuck_ad_waits_out_the_splash(tmp_path):
+    """ADR-0017 live (mq Bible app): an ad opened by a tap ignored Back; the relaunch observed the splash at once, recorded
+    it as a state with no route, and the audit 'completed' after 32 of 400 steps. Relaunches now wait the splash out."""
+    class AdThenSplash(SimDevice):
+        ad, reads = False, 0
+        async def launch(s, restart=False):
+            if restart or not s.stack: s.stack, s.ad, s.reads = [{'name': 'Splash'}], False, 0
+        async def observe(s, screenshot=False):
+            if s.ad:
+                s.n += 1; s.last = {'id': f'{s.n:012x}', 'package': PKG, 'activity': 'AdActivity', 'elements': [], 'state': 'ad', 'raw': {}, 'mono': 0}
+                return s.last
+            if s._top() and s._top()['name'] == 'Splash':
+                s.reads += 1
+                if s.reads > 6: s.stack = [{'name': 'Home'}]
+            return await super().observe(screenshot)
+        def is_ad(s, o): return o['activity'] == 'AdActivity'
+        def in_app(s, o): return o['package'] == PKG and not s.is_ad(o)
+        async def tap(s, obs_id, ref):
+            e = await super().tap(obs_id, ref)
+            if e['rid'].endswith('/open_about'): s.ad = True  # like the audio icon: a full-screen ad that Back does not close
+            return e
+    st, ex = explore(tmp_path, AdThenSplash(), allow=[r'^Delete$'], ad_wait=0, launch_settle=0.01, launch_timeout=30)
+    r = asyncio.run(ex.run())
+    landed = st.db.execute("SELECT s.screen FROM audit_steps p JOIN audit_states s ON s.audit_id=p.audit_id AND s.state=p.to_state "
+                           "WHERE p.audit_id=? AND p.event='relaunch'", (ex.id,)).fetchall()
+    assert landed and {x for (x,) in landed} == {'HomeActivity'}, landed
+    assert r['status'] == 'completed', r
+
 def test_time_and_action_budgets_hold_across_resume(tmp_path):
     sim = SimDevice(); st, ex = explore(tmp_path, sim, max_actions=5)
     r = asyncio.run(ex.run())
@@ -347,7 +436,7 @@ EV = '## S01 · Home\n- E01 · tap\n- B01 · blocked\n'
 OK = '\n'.join(f'## {s}\n' + {'App': '- Name: **X**', 'Traceability': '| FR-01 | E01 |', 'Sources': '- audit',
     'Business rules': '- enable "Save" when "Title" is not empty [inferred: E01]', 'Data lifecycle': '- Note statuses: listed [observed: S01]',
     'Unresolved behavior': '- buying was not exercised [inaccessible: B01]'}.get(s, '- tap "Save" on Home [observed: S01, E01]') for s in
-    ['App', 'Feature inventory', 'User journeys', 'Screen specifications', 'Screen design', 'Functional requirements', 'Business rules', 'Data lifecycle',
+    ['App', 'Feature inventory', 'Onboarding', 'User journeys', 'Navigation flow', 'Screen specifications', 'Screen design', 'Functional requirements', 'Business rules', 'Data lifecycle',
      'Exceptional states', 'Acceptance criteria', 'Traceability', 'Unresolved behavior', 'Sources'])
 CORPUS = 'save \u0001 title \u0001 home'
 
@@ -375,6 +464,32 @@ def test_device_tools_exist_only_with_an_operator_grant(tmp_path):
     assert other.policy() != t.policy(), 'a resumed run must present the same device grant'
     for x in (plain, t, other): asyncio.run(x.close())
 
+def test_one_grant_covers_any_number_of_apps_and_each_call_names_its_app(tmp_path):
+    """ADR-0017 (operator): a new app may be derived from many reference apps, audited one by one in one session; the
+    grant lists them all, each app-level call names its app, and tap/type/back act on the app last observed."""
+    from agent_harness.cli import grant, parser
+    from agent_harness.tools import Tools
+    from agent_harness.types import Call
+    apps = [PKG, 'com.example.ref.two', 'com.example.ref.three']
+    assert grant(parser().parse_args(['t', '--device', 'sim-1', *[x for a in apps for x in ('--device-app', a)]]))['apps'] == apps
+    assert device_grant({'serial': 'sim-1', 'package': PKG})['apps'] == [PKG], 'a one-app grant still reads'
+    for bad in ([], [PKG, PKG], ['not a package']):
+        with pytest.raises(ValueError): device_grant({'serial': 'sim-1', 'apps': bad})
+    t = Tools(tmp_path, allow_write=False, device=device_grant({'serial': 'sim-1', 'apps': apps}), device_leases=tmp_path/'l')
+    assert all(t.entries[n][0]['schema']['properties']['app']['enum'] == apps for n in ('device_screen', 'device_launch', 'device_audit'))
+    class Dev:
+        package, used = PKG, []
+        async def use(s, p): s.used.append(p); s.package = p; return s
+        async def launch(s, restart=False): pass
+        async def key(s, obs, name): pass
+    t.device = d = Dev(); call = lambda name, **a: asyncio.run(t.invoke(Call('c', name, a)))
+    try:
+        r = call('device_launch'); assert r.code == 'INVALID_ARGUMENT' and 'name the app' in r.text and d.used == [], r.text
+        assert asyncio.run(t.device_launch(app='com.not.granted')).code == 'DENIED' and d.used == []
+        r = call('device_launch', app=apps[2]); assert r.ok and apps[2] in r.text and d.used == [apps[2]], r.text
+        assert call('device_back', observation='0'*12).ok and d.used == [apps[2]], 'Back acts on the app last used'
+    finally: t.device = None; asyncio.run(t.close())
+
 @pytest.mark.skipif(not (dev.SDK/'build-tools').is_dir() or not (Path.home()/'.local'/'jdk-17').is_dir() and not os.environ.get('JAVA_HOME'), reason='Android SDK build tools and a JDK are needed to build the fixture APK')
 def test_install_refuses_a_build_of_another_package(tmp_path):
     out = tmp_path/'apk'; r = subprocess.run(['sh', str(Path(__file__).parent/'fixtures'/'android'/'notes'/'build.sh'), str(out)], capture_output=True, text=True, timeout=300)
@@ -384,15 +499,20 @@ def test_install_refuses_a_build_of_another_package(tmp_path):
     d._adb = adb
     with pytest.raises(DeviceError) as e: asyncio.run(d.install(out/'notes.apk'))
     assert e.value.code == 'DENIED' and 'dev.harness.notes' in str(e.value) and sent == [], 'refused before any adb call'
-    # ADR-0016 live: a rebuild with a new debug key cannot update the installed build; the granted package is reinstalled
+    # ADR-0017: a rebuild with a new debug key cannot update the installed build; it is refused, never uninstalled on its own
     ok = AndroidDevice('emulator-5554', 'dev.harness.notes', tmp_path/'l2', {}); calls = []
     async def adb2(*a, **k):
         calls.append(a[:2])
-        return (b'Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]' if a[:2] == ('install', '-r') else b'Success' if a[0] == 'install' else b'')
+        # ADR-0017 hardware (CPH2471): stdout holds only "Performing Streamed Install"; the reason is on stderr
+        if a[:2] == ('install', '-r') and ('uninstall', 'dev.harness.notes') not in calls:
+            return b'Performing Streamed Install\nadb: failed to install x.apk: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]' if k.get('merge') else b'Performing Streamed Install\n'
+        return b'Success' if a[0] == 'install' else b''
     async def sh2(cmd, **k): return 'versionCode=1 lastUpdateTime=2026-12-11 20:00:00'
     ok._adb, ok._sh = adb2, sh2
-    asyncio.run(ok.install(out/'notes.apk'))
-    assert calls == [('install', '-r'), ('uninstall', 'dev.harness.notes'), ('install', str(out/'notes.apk'))] and 'app data was cleared' in ok.signing_note
+    with pytest.raises(DeviceError) as e: asyncio.run(ok.install(out/'notes.apk'))
+    assert e.value.code == 'SIGNATURE_MISMATCH' and 'NOT installed' in str(e.value) and calls == [('install', '-r')], 'data kept: no uninstall'
+    calls.clear(); asyncio.run(ok.install(out/'notes.apk', clean=True))  # only the operator-approved clean install uninstalls
+    assert calls == [('uninstall', 'dev.harness.notes'), ('install', '-r')] and 'app data cleared' in ok.signing_note
 
 def test_value_tracing_ignores_all_caps_display_and_foreign_windows_are_not_captured(tmp_path):
     """ADR-0015 (found on a physical CPH2471): OEM themes render Button text in capitals, so a typed 'Audit 1' is shown
@@ -507,6 +627,10 @@ def test_a_resume_without_budgets_continues_instead_of_repeating_the_same_stop(t
         assert again.code == 'INVALID_ARGUMENT' and 'resume with larger values' in again.text
         r2 = json.loads(call(audit_id=r1['audit_id']).text)
         assert r2['audit_id'] == r1['audit_id'] and r2['stats']['steps'] > 5
+        # ADR-0017: the record lands in the workspace (rewritten on the resume), so a PRD cites it instead of retyping it
+        assert set(r1['files'].values()) == set(r2['files'].values()) == {'written'}, r2['files']
+        ev = (tmp_path/'audit'/PKG/'EVIDENCE.md').read_text()
+        assert re.search(r'^## S\d{2,} ·', ev, re.M) and (tmp_path/'audit'/PKG/'REFERENCE-PRD-1.md').is_file(), ev[:300]
         t.device = SimDevice(fail_at=4)  # a driver failure mid-audit reports the progress made, so repeats are told apart
         r3 = call()
         assert r3.code == 'NETWORK_ERROR' and re.search(r'so far: \d+ steps, \d+ states; resume with the same audit_id', r3.text), r3.text
@@ -578,3 +702,139 @@ def test_scrolling_content_and_changing_labels_do_not_create_new_states():
     assert signature('Main', a) == signature('Main', b)  # same view, scrolled and with new data
     other_tab = [dict(e, flags=[f for f in e['flags'] if f != 'selected']) for e in SCREEN[7:12]]; other_tab[1]['flags'].append('selected')
     assert signature('Main', a) != signature('Main', [feed, a[1]] + other_tab)  # another tab is another state
+
+def test_design_contract_gate_recomputes_claims_instead_of_trusting_them(tmp_path):
+    # stages 3-6 of the design pipeline: the bible-v2 run's DESIGN.md stated 12.6:1 for surface on bg (really 1.04:1)
+    rows = {'bg': ('#FAFAFA', '#121212'), 'surface': ('#FFFFFF', '#1E1E1E'), 'surface-alt': ('#F5F5F5', '#2A2A2A'), 'ink': ('#1D1D1D', '#E8E8E8'),
+            'ink-muted': ('#666666', '#AAAAAA'), 'brand': ('#2E7D32', '#81C784'), 'on-brand': ('#FFFFFF', '#1D1D1D'), 'accent': ('#C62828', '#EF9A9A'),
+            'success': ('#2E7D32', '#81C784'), 'danger': ('#C62828', '#EF9A9A'), 'outline': ('#767676', '#8A8A8A')}
+    table = '\n'.join(f'| {t} | {l} | {d} | use |' for t, (l, d) in rows.items())
+    good = f'## 2. Tokens\n{table}\n## 6. Screens\n### 6.1 Home (answers D01)\n- card\n### 6.2 Quiz [decided: TASK B2]\n## 9. Coverage\n| B1 | Home |\n| B2 | Quiz |\n'
+    task, prd = '- **B1 Home**\n- **B2 Quiz**\n', '### S01 · Main — D01 (state 1)\n'
+    res = tmp_path/'res'; src = tmp_path/'src'; src.mkdir()
+    for sub, i in (('values', 0), ('values-night', 1)):
+        (res/sub).mkdir(parents=True); (res/sub/'colors.xml').write_text(''.join(f'<color name="{t.replace("-", "_")}">{v[i]}</color>' for t, v in rows.items()))
+    (src/'Home.java').write_text('int c = Ui.color(this, R.color.brand);\n')
+    ok = D.contract(good, task, prd, res, src); assert ok['all_passed'] and ok['classification'] == 'all_mandatory_verified', ok
+    bad = (good.replace('| surface | #FFFFFF | #1E1E1E | use |', '| surface | #FFFFFF | #1E1E1E | 12.6:1 (L) / 12.6:1 (D) |')
+               .replace('| outline | #767676 | #8A8A8A | use |', '| outline | #E0E0E0 | #8A8A8A | unselected icons |')
+               .replace('(answers D01)', '(answers D07)').replace('| B2 | Quiz |\n', ''))
+    (src/'Quiz.java').write_text('v.setBackgroundColor(Color.parseColor("#FF0000"));\n')
+    r = D.contract(bad, task, prd, res, src)['criteria']
+    assert not r['G2-stated-contrast']['ok'] and 'surface (light) states 12.6:1, computed 1.04:1 on bg' in r['G2-stated-contrast']['error']
+    assert not r['G3-contrast']['ok'] and 'outline on surface (light) is 1.32:1' in r['G3-contrast']['error']
+    assert 'cites D07' in r['G4-traceability']['error'] and 'TASK B2' in r['G5-coverage']['error']
+    assert 'outline is #E0E0E0' not in r['G6-tokens-in-code']['error'] and 'DESIGN.md says #E0E0E0' in r['G6-tokens-in-code']['error']
+    assert 'Quiz.java:1' in r['G7-no-colour-literals']['error'] and r['G1-tokens']['ok']
+    assert D.contract(good, task, prd)['classification'] == 'partial'  # code not given: G6/G7 not checked, never passed
+
+def test_target_prd_pair_maps_every_mandatory_requirement_and_keeps_unknowns_unknown():
+    """ADR-0017 §5: PRD-1 decisions cite evidence or a rationale; unknown/excluded behaviour is never mandatory; every
+    mandatory requirement maps to a target screen, state or background behaviour; navigation reaches every screen."""
+    from agent_harness.prd import check_pair
+    prd1 = '''# PRD-1
+## Requirements
+- R-01 · daily verse with its own reference · mandatory · RETAIN [evidence: bible:S02, bible:E07]
+- R-02 · quiz graded from the bundled text · mandatory · ENHANCE [evidence: bible:S09] [rationale: audit never graded an answer]
+- R-03 · reading plan view · optional · UNKNOWN [rationale: Plan view was not captured by the audit]
+- R-04 · short videos · optional · EXCLUDE [rationale: needs network playback; out of offline scope]
+## Acceptance criteria
+- R-01: the reference shown above the verse resolves to that verse in the bundled KJV
+- R-02: exactly one option completes the blank and choosing it shows "Correct"
+'''
+    prd2 = '''# PRD-2
+## Screen inventory
+- SCR-01 · Today · states: default, done
+- SCR-02 · Quiz · states: default, answered
+## Background behaviour
+- BG-01 · verse of the day rolls over at local midnight
+## Navigation graph
+- SCR-01 -> SCR-02 · tab Quiz
+## Requirement mapping
+| R-01 | SCR-01/default, BG-01 |
+| R-02 | SCR-02/answered |
+'''
+    ids = {'bible:S02', 'bible:E07', 'bible:S09'}
+    r = check_pair(prd1, prd2, ids)
+    assert r['valid'], r['problems']
+    assert r['operator_review'] == {'excluded': ['R-04'], 'unknown': ['R-03'], 'proposed': []} and (r['screens'], r['states']) == (2, 4)
+    broken = check_pair(prd1.replace('R-03 · reading plan view · optional', 'R-03 · reading plan view · mandatory').replace('[evidence: bible:S09] ', '[evidence: bible:S99] '),
+                        prd2.replace('| R-02 | SCR-02/answered |', '| R-02 | SCR-02/graded |').replace('- SCR-01 -> SCR-02 · tab Quiz', '- SCR-01 -> SCR-03 · tab Quiz'), ids)
+    assert set(broken['problems']) >= {'R-03: an UNKNOWN requirement cannot be mandatory (verify it, or exclude it with the operator)',
+        'R-02: cites bible:S99, which no audit evidence defines', 'R-02 maps to SCR-02/graded: SCR-02 has no state "graded"',
+        'R-02: mandatory but mapped to no screen, state or background behaviour', 'navigation SCR-01 -> SCR-03: SCR-03 is not in the screen inventory',
+        'SCR-02: not reachable from the start screen SCR-01', 'R-03: mandatory without an acceptance criterion'}, broken['problems']
+    prose = check_pair(prd1.replace('[evidence: bible:S09] ', '[evidence: bible:S09, saving was never verified] '), prd2, ids)['problems']
+    assert prose == ["R-02: [evidence: …] holds text, not only ids ('saving was never verified'); list ids separated by commas and explain in [rationale: …]"], prose
+    two = ids | {'faith:S01'}  # a second reference app: mandatory now means observed in both
+    gaps = [p for p in check_pair(prd1, prd2, two, mandatory_in_all=True)['problems'] if 'cites no evidence from' in p]
+    assert gaps == ['R-01: mandatory, but cites no evidence from faith (mandatory = observed in every reference app; otherwise optional)',
+                    'R-02: mandatory, but cites no evidence from faith (mandatory = observed in every reference app; otherwise optional)'], gaps
+    both = check_pair(prd1.replace('[evidence: bible:S02, bible:E07]', '[evidence: bible:S02, bible:E07, faith:S01]'), prd2, two, mandatory_in_all=True)['problems']
+    assert [p for p in both if 'cites no evidence from' in p] == [p for p in gaps if p.startswith('R-02')], both
+
+def test_device_capture_saves_the_device_png_as_a_journaled_workspace_file(tmp_path):
+    """ADR-0017 §8/§9: prototype screenshots bound by the approval gate are workspace files holding exactly the device's
+    capture; another app's screen is never saved; an existing file needs its SHA-256 (same rule as write_file)."""
+    from agent_harness.audit import device_grant
+    from agent_harness.tools import Tools
+    from agent_harness.types import Call
+    class Cam(SimDevice):
+        async def observe(s, screenshot=False):
+            o = await super().observe(screenshot); o['png'] = b'\x89PNG\r\n\x1a\n' + o['id'].encode(); return o
+        async def close(s): pass
+    ws = tmp_path/'ws'; ws.mkdir(); g = device_grant({'serial': 'sim-1', 'package': PKG})
+    t = Tools(ws, device=g, device_leases=tmp_path/'l'); d = Cam(); d.stack = [{'name': 'Home'}]; t.device = d
+    try:
+        assert 'device_capture' in t.policy()['tools'] and t.intent(Call('c', 'device_capture', {'path': 'p/home.png', 'expected_sha256': 'absent'}))['effect'] == 'file_write'
+        r = asyncio.run(t.device_capture('prototype/screens/home.png', 'absent'))
+        png = (ws/'prototype/screens/home.png').read_bytes()
+        assert r.ok and png == b'\x89PNG\r\n\x1a\n' + d.last['id'].encode() and r.mutations[0]['before'] == 'absent'
+        assert asyncio.run(t.device_capture('prototype/screens/home.png', 'absent')).code == 'CONFLICT', 'never overwrites without the current hash'
+        assert asyncio.run(t.device_capture('prototype/screens/home.txt', 'absent')).code == 'INVALID_ARGUMENT'
+        d.stack = []  # the launcher is in front
+        r = asyncio.run(t.device_capture('prototype/screens/other.png', 'absent'))
+        assert not r.ok and not (ws/'prototype/screens/other.png').exists()
+        assert 'device_capture' not in Tools(ws, allow_write=False, device=g, device_leases=tmp_path/'l2').entries, 'read-only runs cannot write files'
+    finally: asyncio.run(t.close())
+
+def test_operator_audit_runs_each_granted_app_in_turn(tmp_path, monkeypatch):
+    """ADR-0017 (operator): `--audit` with several --device-app audits them one after another, one audit id each."""
+    from agent_harness import audit as AU
+    from agent_harness.ide import Service
+    seen = []
+    async def fake(state, grant, package, *a, **k):
+        seen.append((package, k['resume'])); return {'status': 'completed', 'prd_valid': True, 'package': package}
+    monkeypatch.setattr(AU, 'run_audit', fake)
+    root = tmp_path/'ws'; root.mkdir(); msgs = []; apps = [PKG, 'com.example.ref.two', 'com.example.ref.three']
+    svc = Service(root, tmp_path/'state', msgs.append, lambda *a: None)
+    async def go(msg):
+        await svc.handle({'id': 1, 'op': 'audit', **msg})
+        if svc.active: await svc.active
+    asyncio.run(go({'device': {'serial': 'sim-1', 'apps': apps}}))
+    done = next(m for m in msgs if m.get('event') == 'finished')
+    assert [p for p, _ in seen] == apps and len({a for _, a in seen}) == 3, seen
+    assert done['status'] == 'completed' and [x['package'] for x in done['audit']['apps']] == apps, done
+    msgs.clear(); asyncio.run(go({'device': {'serial': 'sim-1', 'apps': apps}, 'audit_id': 'a'*12}))
+    assert any(m.get('ok') is False and 'belongs to one app' in m.get('error', '') for m in msgs), msgs
+
+def test_a_dropped_usb_link_is_waited_for_not_counted_as_driver_failures(tmp_path, monkeypatch):
+    """ADR-0017 live (CPH2471): the phone's USB link dropped and returned; three immediate driver restarts used the budget and
+    the run stopped for the operator. A disconnected device is now waited for (bounded), woken, and read again."""
+    async def no_wait(_): pass
+    monkeypatch.setattr(dev.asyncio, 'sleep', no_wait)
+    d = AndroidDevice('emulator-5554', PKG, tmp_path, {}); states, sent, reads, dropped = ['', '', 'device'], [], [], []
+    async def adb(*a, **k): return (states.pop(0) if states else 'device').encode() if a[0] == 'get-state' else b''
+    async def sh(cmd, **k): sent.append(cmd); return ''
+    async def inspect():
+        reads.append(1); return (None, 'Device server died during viewHierarchy') if len(reads) == 1 else (None, 'not json')
+    async def drop(): dropped.append(1)
+    d._adb, d._sh, d._inspect, d._drop = adb, sh, inspect, drop
+    with pytest.raises(DeviceError) as e: asyncio.run(d.observe())
+    assert 'screen read failed: not json' in str(e.value) and d.restarts == 0 and len(reads) == 2 and dropped, (str(e.value), d.restarts)
+    assert any('KEYCODE_WAKEUP' in c and 'dismiss-keyguard' in c for c in sent), sent
+    d._adb = lambda *a, **k: _empty()
+    with pytest.raises(DeviceError) as e: asyncio.run(d._reconnected(wait=0))
+    assert e.value.code == 'UNAVAILABLE' and 'did not come back' in str(e.value)
+
+async def _empty(): return b''

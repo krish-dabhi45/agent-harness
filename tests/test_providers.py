@@ -6,7 +6,7 @@ import httpx
 import pytest
 from openai import AsyncOpenAI
 from anthropic import AsyncAnthropic
-from agent_harness import models
+from agent_harness import providers
 from agent_harness.ide import Service
 from agent_harness.kernel import Kernel
 from agent_harness.providers import AnthropicProvider
@@ -65,6 +65,24 @@ def test_chat_truncated_stream_missing_ids_and_no_usage():
         await p.close()
     run(case())
 
+def test_a_reply_cut_off_while_reasoning_leaves_no_empty_assistant_message(tmp_path):
+    """ADR-0017 qualification Q2 (live, Mistral Large 4): 8192 output tokens of reasoning, no text and no call, finish 'length';
+    the empty assistant message the adapter recorded made the next request fail with HTTP 400. Now the output-limit note follows
+    the last tool result directly and the conversation continues."""
+    bodies=iter([sse(chunk({'reasoning_content':'thinking'}),chunk({},'length'),chunk(usage={'prompt_tokens':10,'completion_tokens':8192,'total_tokens':8202})),
+                 sse(chunk({'content':'done'}),chunk({},'stop'),chunk(usage={'prompt_tokens':20,'completion_tokens':1,'total_tokens':21}))])
+    sent=[]
+    def handler(req): sent.append(json.loads(req.content)['messages']); return httpx.Response(200,text=next(bodies),headers={'content-type':'text/event-stream'})
+    async def case():
+        p=OpenAIChatProvider('m',openai_client(handler)); s=State(tmp_path/'s.db'); t=Tools(tmp_path)
+        try:
+            k=Kernel(p,t,s); st,data=await k.run(k.create('t'))
+            assert st=='unverified' and data['last_text']=='done'
+            assert not any(m['role']=='assistant' and m.get('content') is None and not m.get('tool_calls') for m in sent[1])
+            assert [m['role'] for m in sent[1]][-2:]==['user','user'] and 'cut off at the output limit' in sent[1][-1]['content']
+        finally: await t.close(); s.close(); await p.close()
+    run(case())
+
 def test_kernel_does_not_execute_truncated_chat_tool_call(tmp_path):
     body=sse(chunk({'tool_calls':[{'index':0,'id':'a','type':'function','function':{'name':'write_file','arguments':'{"path":"a.txt","content":"x","expected_sha256":"absent"}'}}]}),chunk({},'length'))
     async def case():
@@ -99,34 +117,34 @@ def test_list_models_openai_compatible_and_anthropic_paginated():
              [{'type':'model','id':'m1','display_name':'M1','created_at':'2026-01-01T00:00:00Z'}]
         return httpx.Response(200,json={'data':page,'has_more':not after,'first_id':page[0]['id'],'last_id':page[-1]['id']})
     async def case():
-        listed=await models.list_models('openai',openai_client(oai))
+        listed=await providers.list_models('openai',openai_client(oai))
         assert [m['id'] for m in listed]==['a-model','z-model'] and listed[0]['owned_by']=='org'
         a=AsyncAnthropic(api_key='test',base_url='http://localhost',max_retries=0,http_client=httpx.AsyncClient(transport=httpx.MockTransport(ant)))
-        listed=await models.list_models('anthropic',a)
+        listed=await providers.list_models('anthropic',a)
         assert [m['id'] for m in listed]==['m1','m2'] and listed[1]['context']==200000 and listed[1]['max_output']==64000 and listed[1]['limits_source']=='endpoint:max_input_tokens' and pages==[None,'m1']
     run(case())
 
 def test_list_models_failures_are_specific(monkeypatch):
     monkeypatch.delenv('OPENAI_API_KEY',raising=False)
-    with pytest.raises(ValueError,match='OPENAI_API_KEY is not configured'): run(models.list_models('openai'))
+    with pytest.raises(ValueError,match='OPENAI_API_KEY is not configured'): run(providers.list_models('openai'))
     async def case():
         with pytest.raises(ValueError,match=r'auth \(HTTP 401\)'):
-            await models.list_models('openai',openai_client(lambda r:httpx.Response(401,json={'error':{'message':'bad key'}})))
+            await providers.list_models('openai',openai_client(lambda r:httpx.Response(401,json={'error':{'message':'bad key'}})))
     run(case())
 
 def test_endpoint_configuration_rules(monkeypatch):
     for k in ('OPENAI_BASE_URL','ANTHROPIC_BASE_URL','AGENT_HARNESS_OPENAI_API'): monkeypatch.delenv(k,raising=False)
-    assert models.endpoint('openai')=={'provider':'openai','api':'openai-responses','base_url':'https://api.openai.com/v1'}
-    assert models.endpoint('anthropic')['api']=='anthropic'
-    monkeypatch.setenv('OPENAI_BASE_URL','http://localhost:11434/v1'); assert models.endpoint('openai')['api']=='openai-chat'
-    monkeypatch.setenv('AGENT_HARNESS_OPENAI_API','openai-responses'); assert models.endpoint('openai')['api']=='openai-responses'
+    assert providers.endpoint('openai')=={'provider':'openai','api':'openai-responses','base_url':'https://api.openai.com/v1'}
+    assert providers.endpoint('anthropic')['api']=='anthropic'
+    monkeypatch.setenv('OPENAI_BASE_URL','http://localhost:11434/v1'); assert providers.endpoint('openai')['api']=='openai-chat'
+    monkeypatch.setenv('AGENT_HARNESS_OPENAI_API','openai-responses'); assert providers.endpoint('openai')['api']=='openai-responses'
     monkeypatch.setenv('AGENT_HARNESS_OPENAI_API','bogus')
-    with pytest.raises(ValueError): models.endpoint('openai')
+    with pytest.raises(ValueError): providers.endpoint('openai')
     monkeypatch.delenv('AGENT_HARNESS_OPENAI_API')
     for bad in ('http://example.com/v1','https://user:pw@example.com/v1','https://example.com/v1?key=x','ftp://example.com'):
         monkeypatch.setenv('OPENAI_BASE_URL',bad)
-        with pytest.raises(ValueError): models.endpoint('openai')
-    monkeypatch.setenv('OPENAI_BASE_URL','https://gateway.example.com/openai/v1/'); assert models.endpoint('openai')=={'provider':'openai','api':'openai-chat','base_url':'https://gateway.example.com/openai/v1'}
+        with pytest.raises(ValueError): providers.endpoint('openai')
+    monkeypatch.setenv('OPENAI_BASE_URL','https://gateway.example.com/openai/v1/'); assert providers.endpoint('openai')=={'provider':'openai','api':'openai-chat','base_url':'https://gateway.example.com/openai/v1'}
 
 def test_service_requires_model_from_endpoint_list(tmp_path):
     async def catalog(provider): return [{'id':'listed-model'}]
@@ -348,7 +366,7 @@ def test_strict_reservation_never_sends_a_request_that_cannot_fit(tmp_path):
             p = Counted([Turn(text='done', tokens=300)]); k = Kernel(p, t, s, max_tokens=400, strict_tokens=True); rid = k.create('t')
             assert k._estimate(s.load(rid)[1]) >= 400, 'the character estimate alone would refuse this request'
             status, data = await k.run(rid)
-            assert status == 'unverified' and p.caps == [300] and data['reservation'] == {'turn':0,'input':100,'input_basis':'exact','output':300,'remaining':400}
+            assert status == 'unverified' and p.caps == [300] and data['reservation'] == {'turn':0,'input':100,'input_basis':'exact','output':300,'remaining':400,'budget':'message token budget of 400'}
             # Without strict reservation the documented ADR-0006 overshoot is possible, and it is recorded.
             p = Metered([Turn(text='done', tokens=1500)]); k = Kernel(p, t, s, max_tokens=1000)
             status, data = await k.run(k.create('t')); assert data['budget_overshoot'] == 500
@@ -358,7 +376,7 @@ def test_strict_reservation_never_sends_a_request_that_cannot_fit(tmp_path):
 
 def test_service_settings_for_the_compatible_endpoint(tmp_path, monkeypatch):
     monkeypatch.setenv('OPENAI_BASE_URL', 'https://integrate.api.nvidia.com/v1'); monkeypatch.delenv('AGENT_HARNESS_OPENAI_API', raising=False)
-    assert models.endpoint('openai')['api'] == 'openai-chat', 'a non-OpenAI host uses Chat Completions, never Responses compaction'
+    assert providers.endpoint('openai')['api'] == 'openai-chat', 'a non-OpenAI host uses Chat Completions, never Responses compaction'
     async def catalog(provider): return [{'id':MODEL}]
     body = sse(chunk_compatible_endpoint({'content':'done'}), chunk_compatible_endpoint({},'stop'), chunk_compatible_endpoint(usage=usage(10, 1)))
     async def case():
@@ -433,18 +451,18 @@ from agent_harness.providers import is_context_overflow
 
 
 def test_limits_read_each_servers_fields():
-    assert models.limits({'id':'x','created':0,'object':'model','owned_by':'openai'})=={}  # OpenAI: nothing published
-    assert models.limits({'max_input_tokens':200000,'max_tokens':64000})=={'context':200000,'max_output':64000,'limits_source':'endpoint:max_input_tokens'}
-    assert models.limits({'context_length':8192,'top_provider':{'max_completion_tokens':4096}})=={'context':8192,'max_output':4096,'limits_source':'endpoint:context_length'}
-    assert models.limits({'max_model_len':32768})=={'context':32768,'limits_source':'endpoint:max_model_len'}
-    assert models.limits({'context_window':1048576,'max_output_tokens':393216})['max_output']==393216
-    assert models.limits({'context_window':True,'max_model_len':0,'context_length':None})=={}  # bools/zero/null ignored
+    assert providers.limits({'id':'x','created':0,'object':'model','owned_by':'openai'})=={}  # OpenAI: nothing published
+    assert providers.limits({'max_input_tokens':200000,'max_tokens':64000})=={'context':200000,'max_output':64000,'limits_source':'endpoint:max_input_tokens'}
+    assert providers.limits({'context_length':8192,'top_provider':{'max_completion_tokens':4096}})=={'context':8192,'max_output':4096,'limits_source':'endpoint:context_length'}
+    assert providers.limits({'max_model_len':32768})=={'context':32768,'limits_source':'endpoint:max_model_len'}
+    assert providers.limits({'context_window':1048576,'max_output_tokens':393216})['max_output']==393216
+    assert providers.limits({'context_window':True,'max_model_len':0,'context_length':None})=={}  # bools/zero/null ignored
 
 def test_list_models_keeps_server_specific_limit_fields():
     def handler(req):
         return httpx.Response(200,json={'object':'list','data':[{'id':'qwen','object':'model','created':0,'owned_by':'vllm','max_model_len':32768},
             {'id':'gpt-x','object':'model','created':0,'owned_by':'openai'}]})
-    listed=run(models.list_models('openai',openai_client(handler)))
+    listed=run(providers.list_models('openai',openai_client(handler)))
     assert listed==[{'id':'gpt-x','owned_by':'openai'},{'id':'qwen','owned_by':'vllm','context':32768,'limits_source':'endpoint:max_model_len'}]
 
 def _service(tmp_path,offered,provider_factory):
@@ -463,7 +481,7 @@ def test_service_resolves_endpoint_operator_and_assumed_limits(tmp_path):
         try:
             start={'op':'start','task':'t','provider':'openai'}
             for i,(extra,expected) in enumerate([({'model':'big'},{'window':200000,'max_output':64000,'source':'endpoint:max_input_tokens'}),
-                    ({'model':'bare'},{'window':models.DEFAULT_CONTEXT,'max_output':None,'source':'assumed_default'}),
+                    ({'model':'bare'},{'window':providers.DEFAULT_CONTEXT,'max_output':None,'source':'assumed_default'}),
                     ({'model':'bare','context_window':32768,'max_output':4096},{'window':32768,'max_output':4096,'source':'operator'})]):
                 await svc.handle({'id':i,**start,**extra}); r=next(m for m in messages if m.get('id')==i)
                 assert r['ok'] and {k:r['context'][k] for k in expected}==expected,r; await svc.active
@@ -518,13 +536,13 @@ def test_overflow_rejection_compacts_once_retries_and_learns_window(tmp_path):
             {'calls':[{'id':'2','name':'read_file','arguments':{'path':'big.txt'}}]},{'text':'done'}]))
         s=State(tmp_path/'s.db'); t=Tools(root)
         try:
-            p=Overflowing(str(f),0); k=Kernel(p,t,s,context={'window':models.DEFAULT_CONTEXT,'max_output':None,'source':'assumed_default'})
+            p=Overflowing(str(f),0); k=Kernel(p,t,s,context={'window':providers.DEFAULT_CONTEXT,'max_output':None,'source':'assumed_default'})
             rid=k.create('t'); await k.run(rid,pause_after_turns=2)
             p.fail=1; status,data=await k.run(rid)
-            assert status=='unverified' and data['context']['source']=='observed_overflow' and data['context']['window']<models.DEFAULT_CONTEXT
+            assert status=='unverified' and data['context']['source']=='observed_overflow' and data['context']['window']<providers.DEFAULT_CONTEXT
             assert data['compactions'] and 'overflow_retry' not in data
             # Rejected again after compacting -> blocked, no third attempt.
-            p2=Overflowing(str(f),0); k2=Kernel(p2,t,s,context={'window':models.DEFAULT_CONTEXT,'max_output':None,'source':'assumed_default'})
+            p2=Overflowing(str(f),0); k2=Kernel(p2,t,s,context={'window':providers.DEFAULT_CONTEXT,'max_output':None,'source':'assumed_default'})
             rid=k2.create('t'); await k2.run(rid,pause_after_turns=2)
             p2.fail=2; status,data=await k2.run(rid)
             assert status=='paused' and data['code']=='CONTEXT_BUDGET_EXHAUSTED' and 'too long again' in data['reason'] and p2.fail==0
@@ -574,7 +592,7 @@ def test_service_remembers_window_learned_from_overflow(tmp_path):
         try:
             svc.model_cache['openai']=offered
             await svc.handle({'id':1,'op':'start','task':'t','provider':'openai','model':'bare'}); await svc.active
-            assert offered[0]['limits_source']=='observed_overflow' and offered[0]['context']<models.DEFAULT_CONTEXT
+            assert offered[0]['limits_source']=='observed_overflow' and offered[0]['context']<providers.DEFAULT_CONTEXT
         finally: await svc.close()
     run(case())
 
@@ -893,11 +911,11 @@ spent = {'openai': 0, 'anthropic': 0}
 
 def config(provider):
     if os.environ.get('AGENT_HARNESS_LIVE') != '1': pytest.skip('live tests disabled; set AGENT_HARNESS_LIVE=1')
-    if not os.environ.get(models.KEY_ENV[provider]): pytest.skip(f'{models.KEY_ENV[provider]} not set in this environment')
+    if not os.environ.get(providers.KEY_ENV[provider]): pytest.skip(f'{providers.KEY_ENV[provider]} not set in this environment')
     model = os.environ.get(f'AGENT_HARNESS_LIVE_{provider.upper()}_MODEL')
     if not model:
-        offered = run(models.list_models(provider))
-        pytest.skip(f'AGENT_HARNESS_LIVE_{provider.upper()}_MODEL not set; {models.endpoint(provider)["base_url"]} offers {len(offered)} models')
+        offered = run(providers.list_models(provider))
+        pytest.skip(f'AGENT_HARNESS_LIVE_{provider.upper()}_MODEL not set; {providers.endpoint(provider)["base_url"]} offers {len(offered)} models')
     remaining = CEILING - spent[provider]
     if remaining <= 0: pytest.skip(f'{provider} live token ceiling of {CEILING} reached this session')
     return model, min(PER_RUN, remaining)
@@ -908,7 +926,7 @@ def png_red_8x8():
     return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 8, 8, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b'')
 
 async def _run(provider, model, budget, tmp_path, task, root, executor=None, images=(), verify=None):
-    s = State(tmp_path / 'state.db'); t = Tools(root, executor, blobs=tmp_path / 'blobs'); p = models.provider(provider, model)
+    s = State(tmp_path / 'state.db'); t = Tools(root, executor, blobs=tmp_path / 'blobs'); p = providers.provider(provider, model)
     try:
         k = Kernel(p, t, s, max_tokens=budget, max_turns=12)
         status, data = await k.run(k.create(task, images, verify))
@@ -921,7 +939,7 @@ async def _run(provider, model, budget, tmp_path, task, root, executor=None, ima
 @pytest.mark.parametrize('provider', ['openai', 'anthropic'])
 def test_live_model_is_listed(provider):
     model, _ = config(provider)
-    assert model in {m['id'] for m in run(models.list_models(provider))}
+    assert model in {m['id'] for m in run(providers.list_models(provider))}
 
 @pytest.mark.live
 @pytest.mark.parametrize('provider', ['openai', 'anthropic'])
@@ -997,7 +1015,7 @@ def gate(cost):
 @contextlib.contextmanager
 def evidence(test):
     """Writes one record whatever happens: passed, failed (assertion or error) or blocked (skip)."""
-    rec = {'test': test, 'utc_start': utc(), 'endpoint': models.endpoint('openai')['base_url'] if os.environ.get('OPENAI_BASE_URL') else None,
+    rec = {'test': test, 'utc_start': utc(), 'endpoint': providers.endpoint('openai')['base_url'] if os.environ.get('OPENAI_BASE_URL') else None,
            'api': 'openai-chat', 'requested_model': MODEL, 'outcome': 'interrupted', 'settings': {'max_output': MAX_OUTPUT, 'reasoning_effort': EFFORT, 'max_images': 4}}
     t0 = time.perf_counter()
     try:
@@ -1028,7 +1046,7 @@ def reconcile(r):
     for q in r['requests']: assert q['status'] == 200 and q['max_tokens'] <= MAX_OUTPUT and q['reasoning_effort'] == EFFORT
 
 def kernel_run(tmp_path, root, task, cost, *, window=1_048_576, write=False, executor=None, verify=None, protect=(), strict=True):
-    s = State(tmp_path/'state.db'); t = Tools(root, executor, blobs=tmp_path/'blobs', allow_write=write); p = models.provider('openai', MODEL)
+    s = State(tmp_path/'state.db'); t = Tools(root, executor, blobs=tmp_path/'blobs', allow_write=write); p = providers.provider('openai', MODEL)
     p.max_output = MAX_OUTPUT
     async def go():
         try:
@@ -1054,7 +1072,7 @@ def test_nv_01_model_discovery_through_the_cli(tmp_path):
         p = subprocess.run([sys.executable, '-m', 'agent_harness.cli', '--list-models', '--provider', 'openai', '--state-dir', str(tmp_path/'state'), '--workspace', str(ws)],
                            capture_output=True, text=True, env={**os.environ, 'PYTHONPATH': str(REPO/'src')}, timeout=120)
         rec['cli_exit'] = p.returncode
-        listed = run(models.list_models('openai'))
+        listed = run(providers.list_models('openai'))
         entry = next((m for m in listed if m['id'] == MODEL), None)
         rec.update(models_listed=len(listed), entry=entry, cli_lists_model=MODEL in p.stdout)
         assert p.returncode == 0 and MODEL in p.stdout and entry, (p.returncode, p.stderr[-300:])
@@ -1074,7 +1092,7 @@ def test_nv_02_text_streaming_usage_and_reservation(tmp_path):
 @pytest.mark.live
 def test_nv_03_guaranteed_budget_refuses_without_a_bound(tmp_path):
     with evidence('guaranteed_budget_refusal') as rec:
-        gate(0); root = tmp_path/'ws'; root.mkdir(); s = State(tmp_path/'s.db'); t = Tools(root); p = models.provider('openai', MODEL)
+        gate(0); root = tmp_path/'ws'; root.mkdir(); s = State(tmp_path/'s.db'); t = Tools(root); p = providers.provider('openai', MODEL)
         async def go():
             try: k = Kernel(p, t, s, max_tokens=1000, strict_tokens='guaranteed'); rid = k.create('Reply pong.'); await k.run(rid); return rid
             finally: await t.close(); await p.close()
@@ -1151,7 +1169,7 @@ def test_nv_07_structured_output_endpoint_capability():
         schema = {'type': 'object', 'additionalProperties': False, 'required': ['city', 'population_millions'],
                   'properties': {'city': {'type': 'string'}, 'population_millions': {'type': 'number', 'minimum': 0}}}
         async def go():
-            c = models.client('openai')
+            c = providers.client('openai')
             try:
                 t0 = time.perf_counter()
                 raw = await c.chat.completions.with_raw_response.create(model=MODEL, max_tokens=MAX_OUTPUT, reasoning_effort=EFFORT,
@@ -1181,3 +1199,17 @@ def test_nv_08_long_session_continues_after_local_pruning(tmp_path):
         assert any(e['mode'] == 'prune' for e in rec['checks']['prunes']), 'no local pruning happened'
         assert 'AMBER-17' in r['answer'], r['answer']
         reconcile(r)
+
+def test_compatible_read_timeout_covers_a_tool_call_sent_in_one_chunk():
+    # ADR-0017 live: NVIDIA sent a write_file call after 94 s without a byte; a 90 s read timeout retried it until the run failed.
+    from agent_harness.providers import TIMEOUT
+    seen = []
+    def handler(r):
+        seen.append(r.extensions['timeout']); return httpx.Response(200, text='data: [DONE]\n\n', headers={'content-type': 'text/event-stream'})
+    async def go(n):
+        p = OpenAIChatProvider('m', openai_client(handler), max_output=n)
+        try: await p.turn(p.start('t', []), [], lambda *a: None)
+        except Exception: pass
+        await p.close()
+    asyncio.run(go(8192)); asyncio.run(go(256))
+    assert seen[0]['connect'] == TIMEOUT and seen[0]['read'] >= 1000 and seen[1]['read'] == TIMEOUT

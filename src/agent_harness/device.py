@@ -17,6 +17,16 @@ ADB = shutil.which('adb') or str(SDK/'platform-tools'/'adb')
 MAESTRO_BIN = os.environ.get('AGENT_HARNESS_MAESTRO') or str(Path(os.environ.get('APP_FACTORY_HOME') or Path.home()/'.app-factory')/f'maestro-{MAESTRO_VERSION}'/'bin'/'maestro')
 DRIVER = 'dev.mobile.maestro'
 FOREIGN = ('com.mobilenext.mobilecli.DeviceServer', 'uiautomator')  # other UiAutomation holders: reported, never stopped
+
+def host_maestro_clients():
+    """Pids of processes on this machine whose command line names Maestro (a client that may own the on-device driver)."""
+    out = []
+    for p in Path('/proc').iterdir():
+        if p.name.isdigit() and int(p.name) != os.getpid():
+            try: cmd = (p/'cmdline').read_bytes().replace(b'\0', b' ').decode(errors='replace').lower()
+            except OSError: continue
+            if 'maestro' in cmd: out.append(int(p.name))
+    return out
 TEXT_OK = re.compile(r'^[A-Za-z0-9 ._@-]{1,64}$')  # adb `input text` goes through the device shell: no metacharacters
 PACKAGE = re.compile(r'[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+')
 KEYS = {'back': 'KEYCODE_BACK', 'enter': 'KEYCODE_ENTER'}
@@ -48,6 +58,7 @@ AD_ACTIVITY = re.compile(r'(?:^|[/.])(?:com\.applovin|com\.google\.android\.gms\
                          r'com\.vungle|com\.mbridge|com\.bytedance\.sdk\.openadsdk|com\.inmobi|com\.chartboost|com\.adcolony|com\.startapp|com\.yandex\.mobile\.ads)\.')
 DEAD = re.compile(r'Device server died|did not start up in time|UNAVAILABLE|instrumentation could not be initialized|already registered|Connection refused', re.I)
 READ_TIMEOUT, ACTION_TIMEOUT, COLD_TIMEOUT = 20, 15, 120
+RECONNECT_WAIT = 300  # ADR-0017 live (CPH2471): the USB link dropped and came back within minutes; the run waits, it does not stop
 
 class DeviceError(Exception):
     def __init__(self, code, msg): super().__init__(msg); self.code = code
@@ -207,7 +218,7 @@ class AndroidDevice:
         self.last = None  # latest observation
         self.stats = {'reads': 0, 'read_ms': 0.0, 'actions': 0, 'cold_ms': None, 'restarts': 0}
 
-    async def _adb(self, *args, timeout=ACTION_TIMEOUT, check=True):
+    async def _adb(self, *args, timeout=ACTION_TIMEOUT, check=True, merge=False):
         p = await asyncio.create_subprocess_exec(self.adb, '-s', self.serial, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         try:
             async with asyncio.timeout(timeout): out, err = await p.communicate()
@@ -216,7 +227,7 @@ class AndroidDevice:
             if isinstance(e, TimeoutError): raise DeviceError('TIMEOUT', f'adb {args[0]} did not finish within {timeout}s') from None
             raise
         if check and p.returncode: raise DeviceError('UNAVAILABLE', f'adb {args[0]} failed: {(err or out).decode(errors="replace").strip()[:300]}')
-        return out
+        return out + err if merge else out  # merge: adb install reports its failure reason on stderr (ADR-0017, CPH2471)
 
     async def _sh(self, cmd, **kw): return (await self._adb('shell', cmd, **kw)).decode(errors='replace')
 
@@ -236,15 +247,31 @@ class AndroidDevice:
             self.installed = (await self._sh(f'pm path {self.package}', check=False)).startswith('package:')
             self.app_version = re.findall(r'(versionCode=\S+|lastUpdateTime=[^\n]+)', await self._sh(f'dumpsys package {self.package}'))[:2]
             await self._refuse_foreign(driver_too=True)
+            # ADR-0017 live: a run opened on a sleeping phone; wake it and dismiss a non-secure lock (a PIN/pattern is never bypassed)
+            await self._sh('input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; cmd statusbar collapse', check=False)
         except BaseException: self.lease.release(); raise
         return self
 
+    async def use(self, package):
+        """Point this connection (one device lease) at another granted app; an observation of the previous app is not
+        acted on. The grant check is the caller's (Tools: the operator's app list)."""
+        if not PACKAGE.fullmatch(package): raise DeviceError('INVALID_ARGUMENT', f'not an Android package name: {package!r}')
+        if package == self.package: return self
+        self.package, self.last = package, None
+        self.installed = (await self._sh(f'pm path {package}', check=False)).startswith('package:')
+        self.app_version = re.findall(r'(versionCode=\S+|lastUpdateTime=[^\n]+)', await self._sh(f'dumpsys package {package}'))[:2]
+        return self
+
     async def _refuse_foreign(self, driver_too):
-        """DEVICE_BUSY when another automation process holds the device's UiAutomation; never terminates it."""
+        """DEVICE_BUSY when another automation process holds the device's UiAutomation; never terminates one with an owner."""
         procs = await self._sh('ps -A -o PID,ARGS', check=False)
         busy = [n for n in FOREIGN if re.search(rf'\b{re.escape(n)}\b', procs)]
         pid = next((l.split()[0] for l in procs.splitlines() if l.split()[1:2] == [DRIVER]), None)
-        if driver_too and pid and pid != self.driver_pid: busy.append(f'{DRIVER} (pid {pid}, not started by this run)')
+        if driver_too and pid and pid != self.driver_pid:
+            # ADR-0017 live: a USB drop left a run's Maestro driver on the phone; with this run holding the device lease and
+            # no Maestro client on this machine it has no owner, and it blocked every later run. Only then is it stopped.
+            if not host_maestro_clients(): await self._sh(f'am force-stop {DRIVER}', check=False); pid = None
+            else: busy.append(f'{DRIVER} (pid {pid}, not started by this run)')
         if busy: raise DeviceError('DEVICE_BUSY', f'other automation holds {self.serial}: {", ".join(busy)}. Stop it, or wait for its owner to finish.')
         return pid
 
@@ -292,6 +319,10 @@ class AndroidDevice:
             t0 = time.monotonic()
             try: h, err = await self._inspect()
             except TimeoutError: h, err = None, 'Device server died: inspect_screen timed out'
+            if h is None and DEAD.search(err or '') and await self._reconnected():
+                await self._drop(); self.driver_pid = None  # the old driver went with the link; this run starts a new one
+                try: h, err = await self._inspect()
+                except TimeoutError: h, err = None, 'inspect_screen timed out after the device reconnected'
             if h is None and DEAD.search(err or ''):
                 if self.restarts >= self.max_restarts: raise DeviceError('UNAVAILABLE', f'Maestro driver failed {self.restarts+1} times; recovery budget exhausted: {err[:200]}')
                 self.restarts += 1; self.stats['restarts'] += 1
@@ -375,22 +406,27 @@ class AndroidDevice:
         x1, y1, x2, y2 = e['bounds']; x = (x1+x2)//2
         await self._act(obs_id, 'input', 'swipe', str(x), str(y2-(y2-y1)//5), str(x), str(y1+(y2-y1)//5), '400')
 
-    async def install(self, apk):
+    async def install(self, apk, clean=False):
         """Install a build of the granted app only: the APK's package name (read with aapt2) must equal the grant's.
-        Plain `adb install -r`: no runtime permissions granted (-g), no downgrade (-d), no test-only flag override."""
+        Plain `adb install -r` (an update: app data kept): no runtime permissions granted (-g), no downgrade (-d), no test-only
+        flag override. clean=True uninstalls first (app data LOST); only the operator-approved device_clean_install passes it."""
         aapt2 = sorted(SDK.glob('build-tools/*/aapt2'))
         if not aapt2: raise DeviceError('DEPENDENCY_MISSING', f'aapt2 not found under {SDK}/build-tools; cannot verify the APK before installing')
         p = await asyncio.create_subprocess_exec(str(aapt2[-1]), 'dump', 'packagename', str(apk), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         out, err = await asyncio.wait_for(p.communicate(), 60)
         name = out.decode(errors='replace').strip()
         if p.returncode or name != self.package: raise DeviceError('DENIED', f'{Path(apk).name} is package {name or "unknown"} ({err.decode(errors="replace").strip()[:120]}); the grant covers only {self.package}')
-        r = (await self._adb('install', '-r', str(apk), timeout=180, check=False)).decode(errors='replace'); note = ''
-        if 'INSTALL_FAILED_UPDATE_INCOMPATIBLE' in r:
-            # A rebuild signed with a new debug key (ADR-0016 live: build.sh regenerates its keystore) cannot update the
-            # installed build. The grant covers this package only, so it is uninstalled (its app data is lost) and installed once.
+        note = ''
+        if clean:
             await self._adb('uninstall', self.package, timeout=60, check=False)
-            r = (await self._adb('install', str(apk), timeout=180, check=False)).decode(errors='replace')
-            note = 'the installed build had another signing key, so it was uninstalled first: app data was cleared'
+            note = 'clean install approved by the operator: the previous build was uninstalled and its app data cleared'
+        r = (await self._adb('install', '-r', str(apk), timeout=180, check=False, merge=True)).decode(errors='replace')
+        if 'INSTALL_FAILED_UPDATE_INCOMPATIBLE' in r:
+            # ADR-0017: never uninstall on our own (ADR-0016's automatic reinstall wiped app data and hid the real defect, a
+            # keystore regenerated on every build). The update is refused and the cause reported.
+            raise DeviceError('SIGNATURE_MISMATCH', 'the installed build is signed with another key, so this update was NOT installed; app data is untouched. '
+                              'Sign every build with one debug keystore kept outside the build output (never regenerate it per build). '
+                              'Replacing the installed build (its data is lost) needs the operator: device_clean_install, approved per call.')
         if 'Success' not in r: raise DeviceError('CONFLICT' if 'INSTALL_FAILED' in r else 'UNAVAILABLE', f'install failed: {r.strip()[-300:]}')
         self.signing_note = note
         self.app_version = re.findall(r'(versionCode=\S+|lastUpdateTime=[^\n]+)', await self._sh(f'dumpsys package {self.package}'))[:2]
@@ -399,9 +435,28 @@ class AndroidDevice:
 
     async def screenshot(self): return await self._adb('exec-out', 'screencap', '-p', timeout=30)
 
+    async def clear_data(self):
+        """`pm clear` of the granted package: its data on the device is lost. Only the operator's audit flag reaches this."""
+        r = await self._sh(f'pm clear {self.package}', check=False)
+        # some OEM builds refuse it over adb (CPH2471, ADR-0015); the audit stops rather than call kept data a first launch
+        if 'Success' not in r: raise DeviceError('UNAVAILABLE', f'pm clear {self.package} was refused ({r.strip()[:120]}): this device does not let adb clear app data, so a first launch cannot be audited here (an emulator allows it)')
+        self.stats['actions'] += 1; self.last = None
+
     async def recover_back(self):
         """Back while another app is in front (the explorer leaving a foreign screen it reached); no observation check."""
         await self._sh('input keyevent KEYCODE_BACK'); self.stats['actions'] += 1; self.last = None
+
+    async def _reconnected(self, wait=None):
+        """False while the device stays connected (a driver failure is the driver's). After a dropped link: wait for it (bounded),
+        wake the screen and dismiss a non-secure lock, then True; UNAVAILABLE if it does not come back."""
+        if (await self._adb('get-state', check=False, timeout=10)).decode().strip() == 'device': return False
+        end = time.monotonic() + (RECONNECT_WAIT if wait is None else wait)
+        while time.monotonic() < end:
+            await asyncio.sleep(3)
+            if (await self._adb('get-state', check=False, timeout=10)).decode().strip() == 'device':
+                await self._sh('input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; cmd statusbar collapse', check=False)
+                return True
+        raise DeviceError('UNAVAILABLE', f'device {self.serial} disconnected and did not come back within {RECONNECT_WAIT if wait is None else wait}s: check its USB cable and mode')
 
     async def launch(self, restart=False):
         """Start the authorized app's launcher activity (force-stopping it first when restart)."""

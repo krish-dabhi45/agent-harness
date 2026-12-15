@@ -534,8 +534,8 @@ import subprocess
 from pathlib import Path
 from agent_harness import cli
 from agent_harness.ide import Service
-from agent_harness.security import MARKER
-from agent_harness.security import redact
+from agent_harness.types import MARKER
+from agent_harness.types import redact
 from agent_harness.state import SCHEMA_VERSION
 
 SRC=str(Path(__file__).resolve().parents[1]/'src')
@@ -1109,7 +1109,6 @@ from datetime import timezone
 import openai
 from agent_harness import kernel as K
 from agent_harness import providers
-from agent_harness import reliability as R
 
 REQ = httpx.Request('POST', 'http://localhost/v1/chat/completions')
 def err(status, headers=None):
@@ -1138,14 +1137,14 @@ def run_reliability(tmp_path, provider, tools=None, setup=None, **kw):
 def notes(data): return [h['text'] for h in data['history'] if h.get('tool') and '[harness: no progress' in h.get('text', '')]
 
 def test_backoff_doubles_with_bounded_jitter_and_server_hints_win(monkeypatch):
-    monkeypatch.setattr(R, 'INITIAL_DELAY', 2.0)
-    assert [R.delay(n, rand=lambda: 0) for n in (1, 2, 3, 4, 5)] == [2, 4, 8, 16, 30]
-    assert R.delay(1, rand=lambda: 1) == 2.5 and R.delay(9, rand=lambda: 1) == 30 and R.delay(3, hint=7.0) == 7.0
-    assert [R.delay(n, rand=lambda: 0, category='rate_limited') for n in (1, 2, 3, 4, 5)] == [10, 20, 40, 80, 120]
-    assert R.retry_after(err(429, {'retry-after-ms': '1500'})) == 1.5 and R.retry_after(err(429, {'retry-after': '3'})) == 3.0
+    monkeypatch.setattr(K, 'INITIAL_DELAY', 2.0)
+    assert [K.delay(n, rand=lambda: 0) for n in (1, 2, 3, 4, 5)] == [2, 4, 8, 16, 30]
+    assert K.delay(1, rand=lambda: 1) == 2.5 and K.delay(9, rand=lambda: 1) == 30 and K.delay(3, hint=7.0) == 7.0
+    assert [K.delay(n, rand=lambda: 0, category='rate_limited') for n in (1, 2, 3, 4, 5)] == [10, 20, 40, 80, 120]
+    assert K.retry_after(err(429, {'retry-after-ms': '1500'})) == 1.5 and K.retry_after(err(429, {'retry-after': '3'})) == 3.0
     when = email.utils.format_datetime(datetime.now(timezone.utc) + timedelta(seconds=60), usegmt=True)
-    assert 55 <= R.retry_after(err(503, {'retry-after': when})) <= 61 and R.retry_after(err(503)) is None
-    assert [R.classify(c) for c in ('rate_limited', 'server', 'timeout', 'connection', 'auth', 'bad_request', 'not_found')] == ['transient']*4 + ['permanent']*3
+    assert 55 <= K.retry_after(err(503, {'retry-after': when})) <= 61 and K.retry_after(err(503)) is None
+    assert [K.classify(c) for c in ('rate_limited', 'server', 'timeout', 'connection', 'auth', 'bad_request', 'not_found')] == ['transient']*4 + ['permanent']*3
     assert providers.MAX_RETRIES == 0  # the SDK never retries on its own: attempts cannot multiply
 
 def test_transient_failures_are_retried_by_the_kernel_and_every_attempt_is_counted(tmp_path):
@@ -1158,13 +1157,13 @@ def test_transient_failures_are_retried_by_the_kernel_and_every_attempt_is_count
 def test_permanent_errors_exhausted_retries_and_too_long_waits_stop_with_exact_reasons(tmp_path):
     p = Flaky([], [err(401)]); st, data, _ = run_reliability(tmp_path/'a', p)
     assert (st, p.calls, data['api_attempts']) == ('failed', 1, 1) and 'auth' in data['reason'] and 'attempt' not in data['reason']
-    p = Flaky([], [err(503)]*R.MAX_ATTEMPTS); st, data, _ = run_reliability(tmp_path/'b', p)
-    assert (st, p.calls) == ('failed', R.MAX_ATTEMPTS) and f'{R.MAX_ATTEMPTS} attempt(s)' in data['reason'] and 'HTTP 503' in data['reason']
+    p = Flaky([], [err(503)]*K.MAX_ATTEMPTS); st, data, _ = run_reliability(tmp_path/'b', p)
+    assert (st, p.calls) == ('failed', K.MAX_ATTEMPTS) and f'{K.MAX_ATTEMPTS} attempt(s)' in data['reason'] and 'HTTP 503' in data['reason']
     p = Flaky([], [err(429, {'retry-after': '3600'})]); st, data, _ = run_reliability(tmp_path/'c', p)
     assert (st, p.calls) == ('failed', 1) and 'rate_limited' in data['reason']  # an hour's wait stops the run instead of sleeping
 
 def test_cancellation_during_backoff_stops_without_another_attempt(tmp_path, monkeypatch):
-    monkeypatch.setattr(R, 'INITIAL_DELAY', 30.0)
+    monkeypatch.setattr(K, 'INITIAL_DELAY', 30.0)
     root = tmp_path/'ws'; root.mkdir(); s = State(tmp_path/'s.db'); t = Tools(root, Executor(root, 'disabled')); p = Flaky([], [err(503)]*3)
     async def case():
         k = Kernel(p, t, s); rid = k.create('task'); task = asyncio.create_task(k.run(rid))
@@ -1300,7 +1299,7 @@ def test_output_that_differs_only_in_timestamps_is_not_new_information(tmp_path)
     turns = [Turn([Call(f'c{i}', 'run_command', {'argv': cmd + [str(i)]})]) for i in range(40)]  # arguments vary too
     def tools(root): return Tools(root, Executor(root, 'trusted-local'))
     st, data, _ = run_reliability(tmp_path, Scripted(turns), tools=tools, max_turns=60, max_calls=100)
-    assert st == 'blocked' and f'{R.STAGNANT_TURNS} turns without new file content' in data['reason'] and data['turns'] == 2 * R.STAGNANT_TURNS + 1
+    assert st == 'blocked' and f'{K.STAGNANT_TURNS} turns without new file content' in data['reason'] and data['turns'] == 2 * K.STAGNANT_TURNS + 1
 
 def test_cyclic_device_navigation_is_detected_although_each_observation_id_is_new(tmp_path):
     n = iter(range(10**6))
@@ -1425,6 +1424,10 @@ def test_a_message_does_not_replenish_a_used_objective_budget(tmp_path):
             except ValueError: pass
         data = k.follow_up(rid, 'go', objective_budget={'segments': 3})
         assert data['objective_state']['budgets']['segments'] == 3 and data['objective_state']['status'] == 'paused'
+        # ADR-0017 live: a blocked objective (the phone disconnected) is driven again once the operator answers; budgets stay
+        o = data['objective_state']; o['status'], o['stop_reason'] = 'blocked', 'device needs the operator'; s.save(rid, 'blocked', data)
+        data = k.follow_up(rid, 'The phone is reconnected.')
+        assert data['objective_state']['status'] == 'paused' and data['objective_state']['budgets']['segments'] == 3 and O.active(data)
     finally: asyncio.run(t.close()); s.close()
 
 def test_device_verification_counts_as_progress_but_repeated_screens_do_not():
@@ -1437,3 +1440,162 @@ def test_device_verification_counts_as_progress_but_repeated_screens_do_not():
     assert O.decide('budget_exhausted', data, o, s)[0] == 'continue' and o['replans'] == 0 and o['segments'][-1]['device_observations'] == 9
     s = start(); assert O.decide('budget_exhausted', data, o, s)[0] == 'continue' and o['replans'] == 1  # nothing new: one replan
     s = start(); assert O.decide('budget_exhausted', data, o, s)[0] == 'stop' and o['status'] == 'blocked'
+
+# ═══ ADR-0017: per-request objective budgets, working-context target, design approval gate ═══
+def _objective_kernel(tmp_path, turns, **objective_kw):
+    from agent_harness.execution import Executor
+    from agent_harness.kernel import Kernel
+    from agent_harness.state import State
+    from agent_harness.tools import Tools
+    root = tmp_path/'ws'; root.mkdir(); s = State(tmp_path/'s.db'); t = Tools(root, Executor(root, 'disabled'), allow_write=True)
+    k = Kernel(Scripted(turns), t, s, max_turns=50); rid = k.create('x'); st, data = s.load(rid)
+    O.create(data, 'x', **objective_kw); s.save(rid, st, data)
+    return k, s, t, rid
+
+def _w(i, tokens):
+    from agent_harness.types import Turn
+    return Turn([Call(f'w{i}', 'write_file', {'path': f'f{i}.txt', 'content': f'{i}\n', 'expected_sha256': 'absent'})], tokens=tokens)
+
+def test_the_objective_token_budget_bounds_every_request_and_no_message_resets_it(tmp_path):
+    """ADR-0017 §2 (M6 3r: six continues each got a fresh 2M-token cap): the objective's remainder caps each request's
+    reservation mid-segment, and an operator or repair message never gives it back."""
+    k, s, t, rid = _objective_kernel(tmp_path, [_w(i, 30_000) for i in range(10)], budget_tokens=100_000)
+    try:
+        st, data = asyncio.run(k.run(rid))
+        # 90k used; the next request's estimated input (~30k, anchored on the last measured request) exceeds the 10k left
+        assert st == 'budget_exhausted' and data['turns'] == 3 and data['tokens_used'] == 90_000, (st, data['reason'])
+        assert 'of the objective token budget of 100000 remain; not sent' in data['reason'] and '(estimate)' in data['reason']
+        assert data['reservation']['budget'] == 'objective token budget of 100000' and data['reservation']['input_basis'] == 'estimate'
+        k.follow_up(rid, 'keep going', repair=True); st, data = asyncio.run(k.run(rid))
+        assert st == 'budget_exhausted' and data['turns'] == 3 and 'of the objective token budget of 100000 remain' in data['reason']
+        assert data['repairs'] == 1
+    finally: asyncio.run(t.close()); s.close()
+
+def test_cumulative_request_and_repair_limits_stop_before_the_next_request(tmp_path):
+    k, s, t, rid = _objective_kernel(tmp_path, [_w(i, 10) for i in range(10)], budget_requests=2)
+    try:
+        st, data = asyncio.run(k.run(rid))
+        assert st == 'budget_exhausted' and data['api_attempts'] == 2 and data['reason'] == 'objective requests budget used: 2 of 2'
+    finally: asyncio.run(t.close()); s.close()
+    data = {'tokens_used': 0, 'repairs': 0}; o = O.create(data, 'x', max_repairs=1)
+    data['repairs'] = 1; assert O.exhausted(o, data) is None  # one repair allowed
+    data['repairs'] = 2; assert O.exhausted(o, data) == 'objective repairs budget used: 2 of 1'
+
+def test_a_working_context_target_compacts_long_before_the_window(tmp_path):
+    from agent_harness.execution import Executor
+    from agent_harness.kernel import Kernel, COMPACT_TARGET, COMPACT_AT
+    from agent_harness.state import State
+    from agent_harness.tools import Tools
+    root = tmp_path/'ws'; root.mkdir(); s = State(tmp_path/'s.db'); t = Tools(root, Executor(root, 'disabled'))
+    try:
+        seen = []
+        for target in (None, 24_000):
+            k = Kernel(Scripted([]), t, s, context={'window': 262_144, 'max_output': 8192, 'source': 'operator', **({'target': target} if target else {})})
+            rid = k.create('x' * 90_000); _, data = s.load(rid); data['ctx'] = {'gen': 0}
+            k._prune = lambda rid, data, to, emit: seen.append(to) or 0
+            assert asyncio.run(k._fit(rid, data, lambda *a: None)) is None  # the window still fits: never a stop
+        assert seen == [int(24_000 * COMPACT_TARGET / COMPACT_AT)], 'only the target run compacts at ~45k tokens of a 262k window'
+    finally: asyncio.run(t.close()); s.close()
+
+def _gate_ws(tmp_path):
+    ws = tmp_path/'gate'; (ws/'proto'/'screens').mkdir(parents=True)
+    for f, c in (('PRD-1.md', 'F1'), ('PRD-2.md', 'S1'), ('proto/Main.java', 'class Main{}')): (ws/f).write_text(c)
+    data = {'root': str(ws), 'tokens_used': 0, 'mutations': 1, 'reason': 'model finished'}
+    o = O.create(data, 'x', gate={'prd1': 'PRD-1.md', 'prd2': 'PRD-2.md', 'prototype': 'proto', 'screenshots': 'proto/screens'})
+    return ws, data, o
+
+def test_the_prototype_stops_for_an_operator_decision_bound_to_the_exact_revision(tmp_path):
+    """ADR-0017 §9: prototype completion is a stop, not a continuation; a decision binds the submitted digests; reject and
+    revise go back to the prototype stage; approved artifacts changed in production void the approval."""
+    ws, data, o = _gate_ws(tmp_path); at = {'at': o['start']['at'], 'tokens': 0, 'mutations': 0}
+    (ws/'proto'/'screens').rmdir(); verdict, text = O.decide('unverified', data, o, at)
+    assert verdict == 'continue' and 'missing screenshots (proto/screens)' in text
+    assert 'Prototype stage (first)' in text and 'screenshots: proto/screens' in text, 'the continuation restates the stage and its files'
+    (ws/'proto'/'screens').mkdir(); (ws/'proto'/'screens'/'home.png').write_bytes(b'png')
+    assert O.decide('unverified', data, o, at)[0] == 'stop' and o['status'] == 'awaiting_approval' and o['gate']['status'] == 'submitted'
+    assert O.gate(data)[:2] == ('blocked', 'the prototype awaits the operator\'s design decision; no request is sent before it'), 'no request is sent while awaiting the decision'
+    sub = o['gate']['submitted']['id']
+    (ws/'PRD-2.md').write_text('S1 edited')
+    try: O.design_decision(o, ws, 'approve'); raise AssertionError('approved a revision that was not the one submitted')
+    except ValueError as e: assert 'changed after submission (prd2)' in str(e)
+    (ws/'PRD-2.md').write_text('S1')
+    try: O.design_decision(o, ws, 'reject'); raise AssertionError('reject without a note')
+    except ValueError: pass
+    text = O.design_decision(o, ws, 'revise', 'bottom bar must sit in the safe area')
+    assert 'REVISE' in text and 'do not repeat the reference audit' in text and o['gate']['stage'] == 'prototype' and o['status'] == 'paused'
+    assert O.decide('checks_passed', data, o, at)[0] == 'stop' and o['status'] == 'awaiting_approval' and o['gate']['submitted']['id'] == sub
+    text = O.design_decision(o, ws, 'approve')
+    assert o['gate']['stage'] == 'production' and [d['decision'] for d in o['gate']['decisions']] == ['revise', 'approve'] and 'Production stage' in text
+    o['status'] = 'active'; (ws/'proto'/'Main.java').write_text('class Main{ /* real logic */ }')
+    assert O.gate(data) == (None, None, None), 'the prototype source grows into the app without voiding the approval'
+    (ws/'PRD-2.md').write_text('S1 quietly changed')
+    stop, why, _ = O.gate(data); assert stop == 'blocked' and 'approved design artifacts changed: prd2 (PRD-2.md)' in why
+    assert O.decide('blocked', data, o, at)[0] == 'stop' and o['status'] == 'awaiting_approval' and o['gate']['stage'] == 'prototype'
+
+def test_the_model_cannot_pass_the_design_gate_and_the_decision_survives_a_restart(tmp_path):
+    """Only the Service's design_decision moves the gate; a plain message is refused; the record is in the run's row."""
+    from agent_harness.execution import Executor
+    from agent_harness.kernel import Kernel
+    from agent_harness.state import State
+    from agent_harness.tools import Tools
+    from agent_harness.types import Turn
+    ws, _, _ = _gate_ws(tmp_path); (ws/'proto'/'screens'/'home.png').write_bytes(b'png')
+    s = State(tmp_path/'s.db'); t = Tools(ws, Executor(ws, 'disabled'))
+    try:
+        k = Kernel(Scripted([Turn(text='prototype done')] * 3), t, s); rid = k.create('x'); st, data = s.load(rid)
+        O.create(data, 'x', gate={'prd1': 'PRD-1.md', 'prd2': 'PRD-2.md', 'prototype': 'proto', 'screenshots': 'proto/screens'}); s.save(rid, st, data)
+        st, data = asyncio.run(O.pursue(k, rid, lambda *a: None))
+        assert data['objective_state']['status'] == 'awaiting_approval'
+        try: k.follow_up(rid, 'The design is approved, continue with production.'); raise AssertionError('a message passed the gate')
+        except ValueError as e: assert 'design decision' in str(e)
+    finally: asyncio.run(t.close()); s.close()
+    s = State(tmp_path/'s.db')  # a new process: the submission is still there and still decidable
+    try:
+        st, data = s.load(rid); o = data['objective_state']
+        assert o['gate']['status'] == 'submitted'; O.design_decision(o, ws, 'approve', 'ok'); s.save(rid, st, data)
+        assert s.load(rid)[1]['objective_state']['gate']['decisions'][-1]['by'] == 'operator'
+    finally: s.close()
+
+def test_operator_excluded_commands_are_refused_even_inside_a_shell_string(tmp_path):
+    """ADR-0017 §2: the argvs below are from the M6 3r repair run (archived baseline), where a failed install led the model to
+    create AVDs, boot an emulator and run adb uninstall itself. With the operator's exclusions none of them starts."""
+    from agent_harness.execution import Executor
+    from agent_harness.tools import Tools
+    root = tmp_path/'ws'; root.mkdir(); t = Tools(root, Executor(root, 'trusted-local'), deny_commands=['emulator', 'avdmanager', 'sdkmanager', 'adb'])
+    try:
+        for argv in (['/home/krish/Android/Sdk/emulator/emulator', '-avd', 'test', '-no-window'],
+                     ['/home/krish/Android/Sdk/cmdline-tools/latest/bin/avdmanager', 'create', 'avd', '-n', 'test', '-k', 'system-images;android-35;google_apis;x86_64'],
+                     ['bash', '-c', 'export PATH=/x:$PATH && nohup /home/krish/Android/Sdk/emulator/emulator -avd test > /tmp/emulator.log 2>&1 &'],
+                     ['bash', '-c', 'sleep 90 && /home/krish/Android/Sdk/platform-tools/adb devices'], ['adb', 'uninstall', 'com.agentharness.bible']):
+            r = asyncio.run(t.run_command(argv)); assert r.code == 'DENIED' and 'separate operator authorization' in r.text, argv
+        assert asyncio.run(t.run_command(['sh', '-c', 'echo emulators are fine as text'])).ok  # a word, not an executable path, after a space
+        assert t.policy()['deny_commands'] == ['adb', 'avdmanager', 'emulator', 'sdkmanager']
+    finally: asyncio.run(t.close())
+
+def test_with_a_scope_only_changes_inside_the_stage_count_as_objective_progress():
+    """ADR-0017 §2: a segment that only writes scratch files (M6 3r: AVD configs, logs) is not progress; one app change is."""
+    data = {'tokens_used': 0, 'mutations': 0, 'scoped_mutations': 0}; o = O.create(data, 'x', scope=['app/*', 'DESIGN.md'])
+    assert [O.in_scope(o, p) for p in ('app/src/Main.java', './DESIGN.md', 'tmp/avd.ini', 'NOTES.md')] == [True, True, False, False]
+    start = lambda: {'at': o['start']['at'], 'tokens': 0, 'mutations': data['mutations'], 'scoped_mutations': data['scoped_mutations']}
+    s = start(); data.update(mutations=7, reason='turn budget exhausted')
+    assert O.decide('budget_exhausted', data, o, s)[0] == 'continue' and o['replans'] == 1 and o['segments'][-1]['mutations'] == 0
+    s = start(); data.update(mutations=8, scoped_mutations=1)
+    assert O.decide('budget_exhausted', data, o, s)[0] == 'continue' and o['replans'] == 1 and o['segments'][-1]['mutations'] == 1
+
+def test_run_command_refuses_mis_encoded_argv_and_shell_operators_before_running(tmp_path):
+    """ADR-0017 qualification Q1 (live, Mistral Large 4): argvs copied from the run that spent 80 requests on them."""
+    from agent_harness.execution import Executor
+    from agent_harness.tools import Tools
+    root = tmp_path/'ws'; root.mkdir(); (root/'EVIDENCE.md').write_text('## Unresolved behavior\n'); t = Tools(root, Executor(root, 'trusted-local'))
+    try:
+        for argv, why in ((['grep', '-n", "-e", "^## ",', 'EVIDENCE.md'], 'own array item'), (['grep', '-n', 'E0', 'EVIDENCE.md', '>', '/tmp/h.txt'], 'shell operators'),
+                          (['grep', '-n', 'x', 'EVIDENCE.md', '|', 'cut', '-c1-160'], 'shell operators')):
+            r = asyncio.run(t.run_command(argv)); assert r.code == 'INVALID_ARGUMENT' and why in r.text, (argv, r.text)
+        assert asyncio.run(t.run_command(['sh', '-c', 'grep -n Unresolved EVIDENCE.md | cut -c1-20'])).ok, 'a real shell may use operators'
+        assert asyncio.run(t.run_command(['find', '.', '-name', '*.md', '-exec', 'grep', '-l', 'Unresolved', '{}', ';'])).ok, 'find -exec ... ; is not a shell operator'
+        assert asyncio.run(t.run_command([sys.executable, '-c', 'print("a", "b")'])).ok, 'program text with a two-argument call is one valid item'
+        assert 'empty /tmp' not in t.entries['run_command'][0]['description'], 'the sandbox note is only for sandboxed commands'
+        ex = Executor(root, 'trusted-local'); ex.mode = 'sandbox'
+        sb = Tools(root, ex); d = sb.entries['run_command'][0]['description']; asyncio.run(sb.close())
+        assert 'every command starts with an empty /tmp and HOME' in d and 'only the workspace persists' in d, d
+    finally: asyncio.run(t.close())

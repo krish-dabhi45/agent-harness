@@ -37,15 +37,17 @@
   "requirement_id": "REQ-ARCH",
   "test_id": "P0.2-LINT",
   "expected": "Lint/typecheck in CI",
-  "status": "BLOCKED",
+  "status": "PASSED",
   "implementation_refs": [],
-  "evidence_ids": [],
-  "observed": null,
+  "evidence_ids": [
+   "docs/evidence/adr0017.json#lint.txt"
+  ],
+  "observed": "ruff 0.8.6: all checks passed (src, tests, docs/evaluation); mypy 1.14.1 with the CI flags: no issues in 27 files",
   "environment": "docs/evidence/phase1.json#environment.txt",
-  "timestamp": "2026-12-09T05:47Z",
+  "timestamp": "2026-12-14",
   "source_type": null,
-  "blocker": "ruff download denied by session permission policy; mypy not attempted",
-  "next_action": "Maintainer: allow ruff/mypy dev tools"
+  "blocker": null,
+  "next_action": null
  },
  {
   "requirement_id": "REQ-ARCH",
@@ -56,12 +58,12 @@
    ".github/workflows/ci.yml"
   ],
   "evidence_ids": [],
-  "observed": "Workflow written, never executed (no remote)",
+  "observed": "Executed on GitHub Actions: run 48305849304 (green on Linux/macOS/Windows) and 48756757064 (ADR-0016 M0: Windows red on two collection errors, fixed locally)",
   "environment": "docs/evidence/phase1.json#environment.txt",
-  "timestamp": "2026-12-09T05:47Z",
+  "timestamp": "2026-12-14",
   "source_type": null,
-  "blocker": null,
-  "next_action": "Push to a remote and pin action SHAs"
+  "blocker": "a CI push to confirm the Windows fix is not authorized in this sprint",
+  "next_action": "operator: push to the private CI branch"
  },
  {
   "requirement_id": "REQ-ARCH",
@@ -220,12 +222,12 @@
   "evidence_ids": [
    "docs/evidence/adr0014.json#pytest.txt"
   ],
-  "observed": "Turns/calls/repairs/identical failure; token budget (ADR-0006); strict reservation (ADR-0013); ADR-0014: guaranteed mode (sends only with a provider count; refuses otherwise), per-request estimate vs reported input, unknown-usage requests counted, overshoot recorded. Not done: cost/price limit; estimate error measured live.",
+  "observed": "ADR-0017: the objective budget (tokens, seconds, requests, repairs) is checked before every request and caps the reservation; follow-ups never reset it. A guaranteed ceiling still needs a provider input count",
   "environment": "docs/evidence/phase1.json#environment.txt",
-  "timestamp": "2026-12-10",
+  "timestamp": "2026-12-14",
   "source_type": null,
   "blocker": null,
-  "next_action": "live estimate measurement (NV-LIVE-QUALIFICATION); price table needs enforceable pricing and authorization"
+  "next_action": null
  },
  {
   "requirement_id": "REQ-TOOLS",
@@ -295,7 +297,7 @@
   "status": "PASSED",
   "implementation_refs": [
    "src/agent_harness/tools.py",
-   "src/agent_harness/security.py"
+   "src/agent_harness/types.py"
   ],
   "evidence_ids": [
    "docs/evidence/phase1.json#pytest.txt"
@@ -313,7 +315,7 @@
   "expected": "Verified isolated execution backend",
   "status": "PASSED",
   "implementation_refs": [
-   "src/agent_harness/sandbox.py",
+   "src/agent_harness/execution.py",
    "src/agent_harness/execution.py:Executor._sandboxed/_probe_sandbox",
    "docs/design.md#adr-0005"
   ],
@@ -352,7 +354,7 @@
   "expected": "No >10% p95 regression without approval",
   "status": "IN_PROGRESS",
   "implementation_refs": [
-   "src/agent_harness/security.py",
+   "src/agent_harness/types.py",
    "src/agent_harness/tools.py"
   ],
   "evidence_ids": [
@@ -375,7 +377,6 @@
   "status": "IN_PROGRESS",
   "implementation_refs": [
    "src/agent_harness/providers.py",
-   "src/agent_harness/models.py",
    "src/agent_harness/kernel.py"
   ],
   "evidence_ids": [
@@ -383,108 +384,108 @@
   ],
   "observed": "Offline with real SDKs over mock HTTP: chat streaming text/split tool JSON/multiple calls/usage, truncated stream (no execution), generated missing call ids, image tool results, model listing (OpenAI + paginated Anthropic), error categories (401/429), endpoint rules, model-in-list gate, token budget/unknown usage, endpoint pinning. Live M07 tests written, skipped: no keys in environment.",
   "environment": "docs/evidence/phase1.json#environment.txt",
-  "timestamp": "2026-12-09",
+  "timestamp": "2026-12-14",
   "source_type": "offline mock transport",
-  "blocker": "Live: OPENAI_API_KEY/ANTHROPIC_API_KEY and AGENT_HARNESS_LIVE_<P>_MODEL not set locally",
-  "next_action": "Operator sets keys + model env locally and runs AGENT_HARNESS_LIVE=1 pytest -m live -rs -s"
+  "blocker": "openai-chat adapter exercised live against NVIDIA (ADR-0014..0016); native OpenAI Responses and Anthropic adapters still have no live key here",
+  "next_action": "operator key for the native adapters"
  },
  {
   "requirement_id": "REQ-COMPACT",
   "test_id": "-",
   "expected": "See plan section 20",
-  "status": "NOT_STARTED",
+  "status": "SUPERSEDED",
   "implementation_refs": [],
   "evidence_ids": [],
   "observed": "Phase 1 scope excludes this; v0.2 behavior preserved",
   "environment": "docs/evidence/phase1.json#environment.txt",
-  "timestamp": "2026-12-09T05:47Z",
+  "timestamp": "2026-12-14",
   "source_type": null,
   "blocker": null,
-  "next_action": "Phase 2 slice 2 (P2.4-P2.6)"
+  "next_action": "see the specific REQ-COMPACT rows; this Phase-1 placeholder no longer describes the state"
  },
  {
   "requirement_id": "REQ-VISION",
   "test_id": "-",
   "expected": "See plan section 20",
-  "status": "NOT_STARTED",
+  "status": "SUPERSEDED",
   "implementation_refs": [],
   "evidence_ids": [],
   "observed": "Phase 1 scope excludes this; v0.2 behavior preserved",
   "environment": "docs/evidence/phase1.json#environment.txt",
-  "timestamp": "2026-12-09T05:47Z",
+  "timestamp": "2026-12-14",
   "source_type": null,
   "blocker": null,
-  "next_action": "Later phase per plan section 18"
+  "next_action": "see the specific REQ-VISION rows; this Phase-1 placeholder no longer describes the state"
  },
  {
   "requirement_id": "REQ-DEVICE",
   "test_id": "-",
   "expected": "See plan section 20",
-  "status": "NOT_STARTED",
+  "status": "SUPERSEDED",
   "implementation_refs": [],
   "evidence_ids": [],
   "observed": "Phase 1 scope excludes this; v0.2 behavior preserved",
   "environment": "docs/evidence/phase1.json#environment.txt",
-  "timestamp": "2026-12-09T05:47Z",
+  "timestamp": "2026-12-14",
   "source_type": null,
   "blocker": null,
-  "next_action": "Later phase per plan section 18"
+  "next_action": "see the specific REQ-DEVICE rows; this Phase-1 placeholder no longer describes the state"
  },
  {
   "requirement_id": "REQ-EXT",
   "test_id": "-",
   "expected": "See plan section 20",
-  "status": "NOT_STARTED",
+  "status": "SUPERSEDED",
   "implementation_refs": [],
   "evidence_ids": [],
   "observed": "Phase 1 scope excludes this; v0.2 behavior preserved",
   "environment": "docs/evidence/phase1.json#environment.txt",
-  "timestamp": "2026-12-09T05:47Z",
+  "timestamp": "2026-12-14",
   "source_type": null,
   "blocker": null,
-  "next_action": "Later phase per plan section 18"
+  "next_action": "see the specific REQ-EXT rows; this Phase-1 placeholder no longer describes the state"
  },
  {
   "requirement_id": "REQ-IDE",
   "test_id": "-",
   "expected": "See plan section 20",
-  "status": "NOT_STARTED",
+  "status": "SUPERSEDED",
   "implementation_refs": [],
   "evidence_ids": [],
   "observed": "Phase 1 scope excludes this; v0.2 behavior preserved",
   "environment": "docs/evidence/phase1.json#environment.txt",
-  "timestamp": "2026-12-09T05:47Z",
+  "timestamp": "2026-12-14",
   "source_type": null,
   "blocker": null,
-  "next_action": "Later phase per plan section 18"
+  "next_action": "see the specific REQ-IDE rows; this Phase-1 placeholder no longer describes the state"
  },
  {
   "requirement_id": "REQ-CAP",
   "test_id": "-",
   "expected": "See plan section 20",
-  "status": "NOT_STARTED",
+  "status": "SUPERSEDED",
   "implementation_refs": [],
   "evidence_ids": [],
   "observed": "Phase 1 scope excludes this; v0.2 behavior preserved",
   "environment": "docs/evidence/phase1.json#environment.txt",
-  "timestamp": "2026-12-09T05:47Z",
+  "timestamp": "2026-12-14",
   "source_type": null,
   "blocker": null,
-  "next_action": "Later phase per plan section 18"
+  "next_action": "see the specific REQ-CAP rows; this Phase-1 placeholder no longer describes the state"
  },
  {
   "requirement_id": "REQ-APP",
   "test_id": "-",
   "expected": "See plan section 20",
-  "status": "NOT_STARTED",
+  "status": "SUPERSEDED",
   "implementation_refs": [],
   "evidence_ids": [],
   "observed": "Phase 1 scope excludes this; v0.2 behavior preserved",
   "environment": "docs/evidence/phase1.json#environment.txt",
-  "timestamp": "2026-12-09T05:47Z",
+  "timestamp": "2026-12-14",
   "source_type": null,
   "blocker": null,
-  "next_action": "Later phase per plan section 18"
+  "next_action": "see the specific REQ-APP rows; this Phase-1 placeholder no longer describes the state"
  },
  {
   "requirement_id": "REQ-MODEL",
@@ -492,7 +493,7 @@
   "expected": "Explicit model from the endpoint list; credentials from environment only",
   "status": "PASSED",
   "implementation_refs": [
-   "src/agent_harness/models.py",
+   "src/agent_harness/providers.py",
    "src/agent_harness/ide.py"
   ],
   "evidence_ids": [
@@ -576,7 +577,6 @@
   "status": "IN_PROGRESS",
   "implementation_refs": [
    "src/agent_harness/providers.py",
-   "src/agent_harness/models.py",
    "uv.lock"
   ],
   "evidence_ids": [
@@ -598,7 +598,6 @@
   "status": "PASSED",
   "implementation_refs": [
    "src/agent_harness/providers.py",
-   "src/agent_harness/models.py",
    "src/agent_harness/kernel.py"
   ],
   "evidence_ids": [
@@ -616,7 +615,7 @@
   "requirement_id": "REQ-MODEL",
   "test_id": "P2.3-AUDIT",
   "expected": "Live provider smoke when authorized",
-  "status": "BLOCKED",
+  "status": "IN_PROGRESS",
   "implementation_refs": [
    "tests/test_providers.py"
   ],
@@ -625,9 +624,9 @@
   ],
   "observed": "6 live tests skipped (AGENT_HARNESS_LIVE unset; no keys in this environment).",
   "environment": "docs/evidence/phase3.json#environment.txt",
-  "timestamp": "2026-12-09",
+  "timestamp": "2026-12-14",
   "source_type": null,
-  "blocker": "No OPENAI_API_KEY / ANTHROPIC_API_KEY in this environment",
+  "blocker": "live NVIDIA openai-chat runs exist (ADR-0014..0016); no OPENAI_API_KEY / ANTHROPIC_API_KEY for the native endpoints",
   "next_action": "Operator exports keys + model env and runs AGENT_HARNESS_LIVE=1 pytest -m live",
   "audit_status": "BLOCKED"
  },
@@ -661,7 +660,7 @@
   "expected": "LSP definitions/references/diagnostics with lifecycle and position encoding (I05)",
   "status": "IN_PROGRESS",
   "implementation_refs": [
-   "src/agent_harness/language.py",
+   "src/agent_harness/index.py",
    "src/agent_harness/execution.py",
    "src/agent_harness/tools.py",
    "src/agent_harness/ide.py",
@@ -690,8 +689,7 @@
    "src/agent_harness/kernel.py",
    "src/agent_harness/providers.py",
    "src/agent_harness/state.py",
-   "src/agent_harness/tools.py",
-   "src/agent_harness/providers.py"
+   "src/agent_harness/tools.py"
   ],
   "evidence_ids": [
    "docs/evidence/phase3.json#pytest.txt"
@@ -1083,15 +1081,18 @@
   "requirement_id": "REQ-DEPS",
   "test_id": "DEPS-PROJECT",
   "expected": "Target-project dependency installation (untrusted manifests, lockfile review, isolated package manager)",
-  "status": "BLOCKED",
+  "status": "IN_PROGRESS",
   "implementation_refs": [],
-  "evidence_ids": [],
-  "observed": "Maintainer decision 2026-12-09: waits for the Phase 4 egress policy.",
+  "evidence_ids": [
+   "docs/evidence/adr0017.json#flutter-offline-probe.txt",
+   "docs/evidence/adr0017.json#flutter-sandbox-build.txt"
+  ],
+  "observed": "Flutter template debug APK built inside the harness sandbox Executor (no network, 2G memory): SDK and pub cache as discarded overlays, Gradle cache read-only via GRADLE_RO_DEP_CACHE, lean JVM; 200 s cold, 35 s warm; repeatable, not bit-reproducible",
   "environment": "docs/evidence/phase3.json#environment.txt",
-  "timestamp": "2026-12-09",
+  "timestamp": "2026-12-14",
   "source_type": null,
-  "blocker": null,
-  "next_action": "Needs egress policy (Phase 4 P4.2) first"
+  "blocker": "a dependency missing from the local caches has no controlled acquisition path (egress policy); a real app with more dependencies is untested against the 2G limit",
+  "next_action": "operator: approve an egress/provisioning path for pub and Maven artifacts, or keep apps to cached packages"
  },
  {
   "requirement_id": "REQ-DEPS",
@@ -1263,7 +1264,7 @@
   "expected": "Live LSP fixture; unsaved docs; UTF-16/UTF-8 positions; shutdown",
   "status": "PASSED",
   "implementation_refs": [
-   "src/agent_harness/language.py",
+   "src/agent_harness/index.py",
    "src/agent_harness/execution.py"
   ],
   "evidence_ids": [
@@ -1282,7 +1283,7 @@
   "expected": "AST/lexical fallback with labelled source",
   "status": "PASSED",
   "implementation_refs": [
-   "src/agent_harness/language.py"
+   "src/agent_harness/index.py"
   ],
   "evidence_ids": [
    "docs/evidence/phase2-sync.json#pytest.txt"
@@ -1861,7 +1862,7 @@
   "requirement_id": "REQ-APP",
   "test_id": "APP-REASON",
   "expected": "Model reasoning for ambiguous workflows",
-  "status": "BLOCKED",
+  "status": "IN_PROGRESS",
   "implementation_refs": [
    "src/agent_harness/audit.py"
   ],
@@ -1870,16 +1871,16 @@
   ],
   "observed": "Implemented (one turn: question, elements, native screenshot); verified only with a simulated reasoner.",
   "environment": "docs/evidence/phase4-device.json#environment.txt",
-  "timestamp": "2026-12-10",
+  "timestamp": "2026-12-14",
   "source_type": "offline simulation",
-  "blocker": "no model keys in this environment",
-  "next_action": "operator: run --audit with --provider/--model"
+  "blocker": "live generation ran (ADR-0016 M6): best accepted result 3/12, not delivered; ADR-0017 adds the approval gate and budget control before the next run",
+  "next_action": "authorized token budget and attached device for the ADR-0017 regression (design.md#adr-0017 section 7)"
  },
  {
   "requirement_id": "REQ-BENCH",
   "test_id": "APP-BASELINE",
   "expected": "Explorer vs conventional model-driven exploration on identical app and scoring",
-  "status": "BLOCKED",
+  "status": "IN_PROGRESS",
   "implementation_refs": [
    "benchmarks/audit_eval.py@ecc712f"
   ],
@@ -1888,24 +1889,26 @@
   ],
   "observed": "Explorer arm measured; baseline arm reports blocked.",
   "environment": "docs/evidence/phase4-device.json#environment.txt",
-  "timestamp": "2026-12-10",
+  "timestamp": "2026-12-14",
   "source_type": "live (explorer arm only)",
-  "blocker": "no model keys in this environment",
-  "next_action": "operator: audit_eval.py --provider --model"
+  "blocker": "live baseline runs exist (ADR-0015/0016); the archived 3/12 build is the regression baseline (adr0017.json#regression-baseline.txt)",
+  "next_action": "ADR-0017 section 7"
  },
  {
   "requirement_id": "REQ-APP",
   "test_id": "APP-REFAPP",
   "expected": "Third-party reference app and physical device",
-  "status": "BLOCKED",
+  "status": "PASSED",
   "implementation_refs": [],
-  "evidence_ids": [],
-  "observed": "Only the authored fixture audited; ai.nutri.nutri_ai on the AVD not touched (no authorization).",
+  "evidence_ids": [
+   "docs/evidence/adr0016.json#m4/audit-mq-3f/AUDIT-REVIEW.md"
+  ],
+  "observed": "Authorized reference audit on the CPH2471 completed (audit 5f2147e4cd58: 605 steps, 67 states, 17 screens, 0 PRD problems). Plan view, note editing, quiz grading and Shorts playback remain explicit unknowns",
   "environment": "docs/evidence/phase4-device.json#environment.txt",
-  "timestamp": "2026-12-10",
+  "timestamp": "2026-12-14",
   "source_type": "none",
-  "blocker": "no authorized third-party app named; no physical device attached",
-  "next_action": "operator: name app and device"
+  "blocker": null,
+  "next_action": null
  },
  {
   "requirement_id": "REQ-SKILLS",
@@ -1939,12 +1942,12 @@
    "docs/evidence/adr0012.json#skills-eval.json",
    "docs/evidence/adr0013.json#skills-check.json"
   ],
-  "observed": "Operator selected ui-ux-pro-max, frontend-design and a text-only Impeccable package (ADR-0013); packages prepared with digests. No skill is in the operator catalog: approval is the operator action.",
+  "observed": "android-app-build and app-design-review changed to v2.0.0 in ADR-0017; their catalog digests no longer match",
   "environment": "docs/evidence/adr0012.json#environment.txt",
-  "timestamp": "2026-12-10",
+  "timestamp": "2026-12-14",
   "source_type": "none",
-  "blocker": "operator: python -m agent_harness.skills approve <dir> for each reviewed directory",
-  "next_action": "operator"
+  "blocker": "operator re-approval of the two edited skills",
+  "next_action": "python -m agent_harness.skills approve skills/android-app-build (and skills/app-design-review)"
  },
  {
   "requirement_id": "REQ-DEVICE",
@@ -2052,7 +2055,7 @@
   "expected": "Exact model id from the endpoint model list",
   "status": "PASSED",
   "implementation_refs": [
-   "src/agent_harness/models.py",
+   "src/agent_harness/providers.py",
    "src/agent_harness/ide.py"
   ],
   "evidence_ids": [
@@ -2180,19 +2183,19 @@
   "requirement_id": "REQ-DEVICE",
   "test_id": "DEV-PHYSICAL",
   "expected": "Physical Android device with explicit package and operation grant",
-  "status": "BLOCKED",
+  "status": "PASSED",
   "implementation_refs": [
    "src/agent_harness/device.py",
    "src/agent_harness/audit.py"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0013.json#device-attached.txt"
+   "docs/evidence/adr0016.json#m4/audit-mq-3f/AUDIT-REVIEW.md"
   ],
-  "observed": "One USB device attached (model CPH2471), seen with adb devices -l only; no app or operation authorized, nothing run on it.",
+  "observed": "Physical CPH2471 used for the authorized reference audit and the harness-built app (ADR-0015/0016)",
   "environment": "docs/evidence/adr0013.json#environment.txt",
-  "timestamp": "2026-12-10",
+  "timestamp": "2026-12-14",
   "source_type": "live (listing only)",
-  "blocker": "operator: target package and permitted operations",
+  "blocker": null,
   "next_action": null
  },
  {
@@ -2221,7 +2224,6 @@
   "status": "PASSED",
   "implementation_refs": [
    "src/agent_harness/kernel.py",
-   "src/agent_harness/sandbox.py",
    "src/agent_harness/execution.py"
   ],
   "evidence_ids": [
@@ -2408,10 +2410,8 @@
   "expected": "One harness-owned retry policy; SDK retries off; every attempt counted and evented",
   "status": "PASSED",
   "implementation_refs": [
-   "src/agent_harness/reliability.py",
    "src/agent_harness/kernel.py",
-   "src/agent_harness/providers.py",
-   "tests/live_cli.py"
+   "src/agent_harness/providers.py"
   ],
   "evidence_ids": [
    "docs/evidence/adr0016.json#m1/full-run.txt",
@@ -2425,7 +2425,6 @@
   "expected": "Cycles and evidence-free stagnation are noted once, then stop the run",
   "status": "PASSED",
   "implementation_refs": [
-   "src/agent_harness/reliability.py",
    "src/agent_harness/kernel.py"
   ],
   "evidence_ids": [
@@ -2487,8 +2486,7 @@
   "implementation_refs": [
    "src/agent_harness/objective.py",
    "src/agent_harness/ide.py",
-   "src/agent_harness/cli.py",
-   "src/agent_harness/chat.py"
+   "src/agent_harness/cli.py"
   ],
   "evidence_ids": [
    "docs/evidence/adr0016.json#m1/full-run.txt",
@@ -2503,7 +2501,7 @@
   "status": "PASSED",
   "implementation_refs": [
    "src/agent_harness/kernel.py",
-   "src/agent_harness/chat.py"
+   "src/agent_harness/cli.py"
   ],
   "evidence_ids": [
    "docs/evidence/adr0016.json#m1/full-run.txt",
@@ -2604,10 +2602,7 @@
   "test_id": "NOT-STARTED",
   "expected": "Harness-delivered app with functional and visual acceptance; Bible task re-evaluated",
   "status": "BLOCKED",
-  "implementation_refs": [
-   "docs/evaluation/adr0016/TASK-bible-v2.md",
-   "docs/evaluation/adr0016/acceptance_bible_v2.py"
-  ],
+  "implementation_refs": [],
   "evidence_ids": [],
   "observed": "Evaluator v2 frozen (FREEZE-bible-v2.md, amendment 1); B6 audio detection validated on hardware with a negative control. Live attempt 1 (docs/evidence/adr0016.json#m6/bible-v2-build/ATTEMPT-1.md): 6 x HTTP 429 on the first request, 0 tokens, stopped as failed/objective blocked. Blocked on the NVIDIA quota for thinkingmachines/inkling-2-small.",
   "history": [
@@ -2639,7 +2634,6 @@
   "status": "PASSED",
   "implementation_refs": [
    "src/agent_harness/kernel.py",
-   "src/agent_harness/reliability.py",
    "src/agent_harness/types.py"
   ],
   "evidence_ids": [
@@ -2662,8 +2656,7 @@
    "src/agent_harness/objective.py",
    "src/agent_harness/kernel.py",
    "src/agent_harness/ide.py",
-   "benchmarks/app_dev_live.py@ecc712f",
-   "tests/live_cli.py"
+   "benchmarks/app_dev_live.py@ecc712f"
   ],
   "evidence_ids": [
    "docs/evidence/adr0016.json#regression-2026-12-12/pytest.txt"
@@ -2682,9 +2675,7 @@
   "expected": "A model-only finish is never reported as done; an unexecuted mandatory criterion is never classified as verified; acceptance failures return to the same conversation as sanitized repair requests (bounded)",
   "status": "PASSED",
   "implementation_refs": [
-   "src/agent_harness/chat.py",
-   "docs/evaluation/adr0016/acceptance_bible_v2.py",
-   "tests/live_cli.py"
+   "src/agent_harness/cli.py"
   ],
   "evidence_ids": [
    "docs/evidence/adr0016.json#regression-2026-12-12/pytest.txt"
@@ -2696,5 +2687,254 @@
     "change": "evidence attached: the row was PASSED without an evidence file"
    }
   ]
+ },
+ {
+  "requirement_id": "REQ-KERNEL",
+  "test_id": "ADR17-OBJ-PER-REQUEST",
+  "expected": "objective budgets enforced before every provider request; no reset by continuation or repair",
+  "status": "PASSED",
+  "implementation_refs": [
+   "tests/test_core.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0017.json#pytest-after.txt"
+  ],
+  "observed": "test_the_objective_token_budget_bounds_every_request_and_no_message_resets_it, test_cumulative_request_and_repair_limits_stop_before_the_next_request",
+  "environment": "docs/evidence/adr0017.json#pytest-after.txt",
+  "timestamp": "2026-12-14",
+  "source_type": "offline (scripted model); real fs/sqlite",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-COMPACT",
+  "test_id": "ADR17-CONTEXT-TARGET",
+  "expected": "working-context target compacts before the window",
+  "status": "PASSED",
+  "implementation_refs": [
+   "tests/test_core.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0017.json#pytest-after.txt"
+  ],
+  "observed": "test_a_working_context_target_compacts_long_before_the_window; existing behaviour measured in adr0017.json#context-baseline.txt",
+  "environment": "docs/evidence/adr0017.json#pytest-after.txt",
+  "timestamp": "2026-12-14",
+  "source_type": "offline (scripted model); real fs/sqlite",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-COMPACT",
+  "test_id": "ADR17-CONTEXT-BENCH",
+  "expected": "16k/24k/32k targets benchmarked against task success",
+  "status": "BLOCKED",
+  "implementation_refs": [],
+  "evidence_ids": [],
+  "observed": "not run: needs live runs",
+  "environment": "docs/evidence/adr0017.json#pytest-after.txt",
+  "timestamp": "2026-12-14",
+  "source_type": null,
+  "blocker": "not run: needs live runs",
+  "next_action": "design.md#adr-0017 section 7"
+ },
+ {
+  "requirement_id": "REQ-KERNEL",
+  "test_id": "ADR17-SCOPED-PROGRESS",
+  "expected": "objective progress attributable to the stage scope",
+  "status": "PASSED",
+  "implementation_refs": [
+   "tests/test_core.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0017.json#pytest-after.txt"
+  ],
+  "observed": "test_with_a_scope_only_changes_inside_the_stage_count_as_objective_progress",
+  "environment": "docs/evidence/adr0017.json#pytest-after.txt",
+  "timestamp": "2026-12-14",
+  "source_type": "offline (scripted model); real fs/sqlite",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-EXEC",
+  "test_id": "ADR17-DENY-COMMANDS",
+  "expected": "operator-excluded environment changes refused",
+  "status": "PASSED",
+  "implementation_refs": [
+   "tests/test_core.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0017.json#pytest-after.txt"
+  ],
+  "observed": "test_operator_excluded_commands_are_refused_even_inside_a_shell_string (argvs from the 3r transcript)",
+  "environment": "docs/evidence/adr0017.json#pytest-after.txt",
+  "timestamp": "2026-12-14",
+  "source_type": "offline (scripted model); real fs/sqlite",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-DEVICE",
+  "test_id": "ADR17-SIGNATURE",
+  "expected": "signature mismatch never uninstalls; clean install operator-approved",
+  "status": "PASSED",
+  "implementation_refs": [
+   "tests/test_device.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0017.json#pytest-after.txt",
+   "docs/evidence/adr0017.json#hw/update-persistence.json",
+   "docs/evidence/adr0017.json#hw/update-3r-over-3of12.json"
+  ],
+  "observed": "test_install_refuses_a_build_of_another_package; on hardware the first run exposed that adb prints the install failure on stderr, which _adb dropped (reported as UNAVAILABLE -> NETWORK_ERROR, the 3r detour cause); fixed (merge=True) and re-run: SIGNATURE_MISMATCH. 3r APK over the installed 3/12 APK: refused, install unchanged",
+  "environment": "docs/evidence/adr0017.json#pytest-after.txt",
+  "timestamp": "2026-12-14",
+  "source_type": "offline (scripted model); real fs/sqlite",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-DEVICE",
+  "test_id": "ADR17-UPDATE-PERSIST",
+  "expected": "update install keeps app data on the device (R2)",
+  "status": "PASSED",
+  "implementation_refs": [],
+  "evidence_ids": [
+   "docs/evidence/adr0017.json#hw/update-persistence.json"
+  ],
+  "observed": "docs/evaluation/adr0017/update_persistence.py: same-key update kept the app-private marker (versionCode 1->2); new-key update raised SIGNATURE_MISMATCH, nothing uninstalled, versionCode 2 and marker kept; operator clean install replaced it and cleared the marker",
+  "environment": "docs/evidence/adr0017.json#pytest-after.txt",
+  "timestamp": "2026-12-14",
+  "source_type": "DEVICE: CPH2471 NFJVSOAQ7SOFAAU4 (Android 12), harness AndroidDevice.install",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-APP",
+  "test_id": "ADR17-PRD-PAIR",
+  "expected": "target PRD-1/PRD-2 pair validated deterministically",
+  "status": "PASSED",
+  "implementation_refs": [
+   "tests/test_device.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0017.json#pytest-after.txt"
+  ],
+  "observed": "test_target_prd_pair_maps_every_mandatory_requirement_and_keeps_unknowns_unknown",
+  "environment": "docs/evidence/adr0017.json#pytest-after.txt",
+  "timestamp": "2026-12-14",
+  "source_type": "offline (scripted model); real fs/sqlite",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-APP",
+  "test_id": "ADR17-APPROVAL-GATE",
+  "expected": "prototype approval gate bound to exact revision; operator-only; restart-safe",
+  "status": "PASSED",
+  "implementation_refs": [
+   "tests/test_core.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0017.json#pytest-after.txt"
+  ],
+  "observed": "test_the_prototype_stops_for_an_operator_decision_bound_to_the_exact_revision, test_the_model_cannot_pass_the_design_gate_and_the_decision_survives_a_restart",
+  "environment": "docs/evidence/adr0017.json#pytest-after.txt",
+  "timestamp": "2026-12-14",
+  "source_type": "offline (scripted model); real fs/sqlite",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-APP",
+  "test_id": "ADR17-R1-NAV",
+  "expected": "bottom navigation in the safe bottom region (R1)",
+  "status": "IN_PROGRESS",
+  "implementation_refs": [
+   "tests/test_device.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0017.json#hw/r1-baseline.json"
+  ],
+  "observed": "R1 run read-only on the installed 3/12 baseline (CPH2471): system navigation bar top y=1524 (Android 12 ITYPE_NAVIGATION_BAR, parser fixed on hardware), every item ~650 px above it: FAILED as expected. A passing app does not exist yet",
+  "environment": "docs/evidence/adr0017.json#pytest-after.txt",
+  "timestamp": "2026-12-14",
+  "source_type": null,
+  "blocker": "needs the generated application",
+  "next_action": "ADR-0017 delivery run"
+ },
+ {
+  "requirement_id": "REQ-MODEL",
+  "test_id": "ADR17-QUALIFY",
+  "expected": "task-specific model qualification (8 bounded tasks)",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/providers.py",
+   "src/agent_harness/tools.py",
+   "src/agent_harness/prd.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0017.json#qualify-results.json",
+   "docs/evidence/adr0017.json#pytest-after-qualify.txt"
+  ],
+  "observed": "Qualification RUN (LIVE_API, mistralai/mistral-large-4-1t-a52b on NVIDIA): 6 of 8 tasks pass their hidden protected checks (Q2 UX architecture, Q3 screenshot 5/6 first attempt, Q5 multi-file, Q6 toolchain, Q7 recovery, Q8 verification-repair). NOT qualified: Q1 requirements synthesis (best: 96k context target, 2.45M tokens, quiz answering kept RETAIN without evidence; with a 24k target the ~85k-token inputs never fit) and Q4 native screen (labels under the system inset, 4 repairs, 1.27M tokens). Default reasoning spends whole 8192-token replies on reasoning; reasoning_effort=low is required. Harness fixes found by the runs: per-request read timeout (tool-call arguments arrive in one chunk), argv guard, empty-reply 400.",
+  "environment": "NVIDIA integrate.api.nvidia.com; sandbox; offline Flutter; ~/agent-harness-runs/adr0017-qualify",
+  "timestamp": "2026-12-14",
+  "source_type": null,
+  "blocker": null,
+  "next_action": "ADR-0017 delivery: context target >= 96000 for synthesis stages, reasoning_effort=low; Q1/Q4 weaknesses need human review at the PRD-1 and prototype gates"
+ },
+ {
+  "requirement_id": "REQ-APP",
+  "test_id": "ADR17-DELIVERY",
+  "expected": "PRDs, directions, prototype, approval, production app, device verification for the Bible regression and a second app",
+  "status": "NOT_STARTED",
+  "implementation_refs": [],
+  "evidence_ids": [],
+  "observed": "needs device, budget, skill re-approval and the operator decision at the gate",
+  "environment": "docs/evidence/adr0017.json#pytest-after.txt",
+  "timestamp": "2026-12-14",
+  "source_type": null,
+  "blocker": "needs device, budget, skill re-approval and the operator decision at the gate",
+  "next_action": "design.md#adr-0017 section 7"
+ },
+ {
+  "requirement_id": "REQ-EXEC",
+  "test_id": "ADR17-SANDBOX-OVERLAY",
+  "expected": "operator overlay paths: writable inside the sandbox, host unchanged, part of the policy",
+  "status": "PASSED",
+  "implementation_refs": [
+   "tests/test_env.py",
+   "src/agent_harness/execution.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0017.json#pytest-after.txt",
+   "docs/evidence/adr0017.json#flutter-sandbox-build.txt"
+  ],
+  "observed": "test_operator_overlay_path_is_writable_inside_and_unchanged_on_the_host; used by the sandboxed Flutter build",
+  "environment": "docs/evidence/adr0017.json#pytest-after.txt",
+  "timestamp": "2026-12-14",
+  "source_type": "offline + sandbox executor",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-SKILLS",
+  "test_id": "ADR17-UIUX-SEARCH",
+  "expected": "UI/UX Pro Max local search invoked through policy-controlled tools with recorded results",
+  "status": "PASSED",
+  "implementation_refs": [
+   "skills/android-app-build/SKILL.md"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0017.json#uiux-search.txt"
+  ],
+  "observed": "4 queries through the sandbox Executor with the approved package (digest unchanged) as a read path; results recorded. Finding: results lean web/landing (pattern \"Product Demo + Features\", web focus rules); skill now drops Web/landing results. The 3/12 run only read two of its markdown references and never ran the search",
+  "environment": "docs/evidence/adr0017.json#pytest-after.txt",
+  "timestamp": "2026-12-14",
+  "source_type": "offline + sandbox executor",
+  "blocker": null,
+  "next_action": null
  }
 ]

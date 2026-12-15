@@ -352,3 +352,29 @@ claim is made from it.
 Live qualification of the endpoint (tests/test_live_nvidia.py) passed; UI/UX Pro Max approved into the operator
 catalog; the functional verifier written and protected; all PROPOSED rows accepted and OPEN rows filled; this file's
 digest recorded.
+
+## ADR-0017 delivery freeze (2026-12-14, before any generation)
+
+Recorded before the Bible v3 delivery run starts. B1-B11 in TASK-bible-v3.md are byte-identical to TASK-bible-v2.md (checked by
+script when written); only the workflow and toolchain sections differ. The frozen v2 check is unchanged.
+
+```
+c89a104043d3703e052bc75c5ce58c386f6f79aab1b0a0587b2910941559ae9a  docs/evaluation/adr0017/TASK-bible-v3.md
+ab92aa3570d2c21d22ee386e300ab2d578519e2dcc30dbf17c78c50dea60abd4  docs/evaluation/adr0016/acceptance_bible_v2.py
+95ba0e10980c36129d00b980d138dca3b08a1f3f97688a6c451a78cb77cdc0b2  docs/evaluation/adr0015/acceptance.py
+4170ec7381a7a2a65d35cd30167cf1d48b63dbe8c36f936bec84b3929dbbc926  docs/evaluation/adr0017/regressions_bible.py
+9400fed4df75c56eeb35994c5d8bcbeb0b39c6d79d2a472d43b1cbdf8f4ec724  docs/evaluation/adr0017/update_persistence.py
+408f0ec3f13ed368be9a14e3c20013dbbcf2273f12c4331ebee80d2780851c3f  docs/evaluation/adr0017/prdcheck.sh
+```
+
+Amendment before any generation (same day): stage 4 also saves the installed prototype APK as `prototype/app.apk`, so
+the design approval binds the exact runnable build. The hash above is the amended file; the first hash was
+65b1b1b0978ef5b1cc35c8689c18ed39f399af1a76476f51954112fb425380b6.
+
+Withdrawn (same day, never run): TASK-bible-v3.md and its driver deliver.py were a single-reference flow, deleted when
+ADR-0017 section 9 made the references open-ended. The delivery runs through the CLI with one `--device-app` per
+reference; the other files above stay frozen.
+
+Removed (2026-12-14, design.md ADR-0017 section 10): every evaluation script listed in this file. They were one-off,
+app-specific checks run outside the agent. Their results stay in docs/evidence (adr0015.json, adr0016.json,
+adr0017.json), and this file keeps the record of what was frozen and when.

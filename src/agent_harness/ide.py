@@ -10,12 +10,11 @@ from pathlib import Path
 from .execution import Executor, lock_exclusive
 from .kernel import Kernel
 from . import objective
+from . import providers
 from .providers import FixtureProvider
-from . import models
 from .state import State
 from .tools import Tools, image_data, workspace_path
-from .index import CodeIndex
-from .language import Documents, Unavailable
+from .index import CodeIndex, Documents, Unavailable
 
 MAX_LINE=256_000
 def state_home():
@@ -47,7 +46,7 @@ def default_provider(provider,model):
         # Operator-only switch (environment), never selectable by webview input alone.
         if os.environ.get('AGENT_HARNESS_FIXTURE_PROVIDER')!='1': raise ValueError('fixture provider is disabled; set AGENT_HARNESS_FIXTURE_PROVIDER=1 for offline tests')
         return FixtureProvider(model)
-    return models.provider(provider,model)
+    return providers.provider(provider,model)
 
 class Service:
     def __init__(self,root,state_dir,send,provider_factory=default_provider,catalog=None):
@@ -68,7 +67,7 @@ class Service:
             os.close(self.lock_fd); raise
         self.send=send; self.factory=provider_factory; self.active=None
         # Real providers: the model must be in the endpoint's own list. Injected factories (tests) bring their own model.
-        self.catalog=catalog or (models.list_models if provider_factory is default_provider else None)
+        self.catalog=catalog or (providers.list_models if provider_factory is default_provider else None)
         self.model_cache={}
         # One index per service: its watcher keeps it current across runs; restart reconciles from disk.
         self.index=None; self.documents=Documents()
@@ -120,6 +119,9 @@ class Service:
             read_paths=msg.get('sandbox_read',[])
             if not isinstance(read_paths,list) or len(read_paths)>16 or any(not isinstance(x,str) or not os.path.isabs(x) or not os.path.isdir(x) or os.path.realpath(x)!=x for x in read_paths): raise ValueError('sandbox_read must be up to 16 existing absolute directories without symlinks')
             if read_paths and mode!='sandbox': raise ValueError('sandbox_read requires the sandbox backend')
+            overlay=msg.get('sandbox_overlay',[])
+            if not isinstance(overlay,list) or len(overlay)>8 or any(not isinstance(x,str) or not os.path.isabs(x) or not os.path.isdir(x) or os.path.realpath(x)!=x for x in overlay): raise ValueError('sandbox_overlay must be up to 8 existing absolute directories without symlinks')
+            if overlay and mode!='sandbox': raise ValueError('sandbox_overlay requires the sandbox backend')
             if mode=='docker' and (not isinstance(image,str) or not image or image.startswith('-')): raise ValueError('explicit Docker image required')
             if op=='probe': return self.emit('reply',id=request,ok=True,probe=await Executor(self.root,mode,image,read_paths).probe())
             if op=='audit': return await self._start_audit(request,msg)
@@ -127,7 +129,7 @@ class Service:
                 provider=msg.get('provider')
                 if provider not in ('openai','anthropic'): raise ValueError('provider must be openai or anthropic')
                 if not self.catalog: raise ValueError('model listing unavailable for this service')
-                return self.emit('reply',id=request,ok=True,endpoint=models.endpoint(provider),models=await self._models(provider,msg.get('refresh') is True))
+                return self.emit('reply',id=request,ok=True,endpoint=providers.endpoint(provider),models=await self._models(provider,msg.get('refresh') is True))
             provider=msg.get('provider'); model=msg.get('model'); task=msg.get('task')
             if provider not in ('openai','anthropic','fixture') or not isinstance(model,str) or not model.strip() or len(model)>200: raise ValueError('choose a provider and explicit model ID')
             # Permission mode; protocol-1 clients send allow_write/execution only.
@@ -154,7 +156,7 @@ class Service:
             pause=msg.get('pause_after_turns')
             if pause is not None and (type(pause) is not int or not 1<=pause<=20): raise ValueError('invalid pause limit')
             if op=='start' and (not isinstance(task,str) or not task.strip() or len(task)>100000): raise ValueError('nonempty task required')
-            if op=='continue' and (not isinstance(msg.get('text'),str) or not msg['text'].strip() or len(msg['text'])>100000): raise ValueError('nonempty text required')
+            if op=='continue' and (not isinstance(msg.get('text'),str) or not msg['text'].strip() or len(msg['text'])>100000) and not (msg.get('design_decision') and msg.get('text') is None): raise ValueError('nonempty text required')
             images=msg.get('images',[])
             if not isinstance(images,list) or len(images)>MAX_IMAGES or any(not isinstance(x,str) for x in images): raise ValueError(f'at most {MAX_IMAGES} image paths per message')
             # web_search: operator grant for web_search/web_fetch (Exa and Parallel hosted MCP, anonymous unless
@@ -164,11 +166,11 @@ class Service:
                 import importlib.util
                 if importlib.util.find_spec('mcp') is None: raise ValueError('web search needs the optional dependency: pip install "agent-harness[web]"')
             key=os.getenv('BRAVE_SEARCH_API_KEY') if web else None
-            # device: operator grant of one app on one adb device for the device_* tools (ADR-0011); part of the tool policy.
+            # device: operator grant of one adb device and its apps for the device_* tools (ADR-0011; ADR-0017: any number of apps); part of the tool policy.
             from .audit import device_grant
             device=device_grant(msg['device']) if msg.get('device') is not None else None
             # Operator overrides for endpoints that publish no limits (e.g. OpenAI /v1/models, Ollama).
-            for k in ('context_window','max_output'):
+            for k in ('context_window','max_output','context_target'):
                 if k in msg and (type(msg[k]) is not int or not 1024<=msg[k]<=100_000_000): raise ValueError(f'{k} must be an integer in [1024, 100000000]')
                 if k in msg and op!='start': raise ValueError('resume uses the saved context limits')
             # Endpoint-documented request limits the model list does not publish (operator settings, saved with the run).
@@ -181,13 +183,14 @@ class Service:
                 offered=await self._models(provider)
                 entry=next((m for m in offered if m['id']==model),None)
                 if entry is None:
-                    raise ValueError(f'model {model!r} is not offered by {models.endpoint(provider)["base_url"]} ({len(offered)} models available; use the models operation)')
-            context={'window':msg.get('context_window') or entry.get('context') or models.DEFAULT_CONTEXT,
+                    raise ValueError(f'model {model!r} is not offered by {providers.endpoint(provider)["base_url"]} ({len(offered)} models available; use the models operation)')
+            context={'window':msg.get('context_window') or entry.get('context') or providers.DEFAULT_CONTEXT,
                      'max_output':msg.get('max_output') or entry.get('max_output'),
                      'source':'operator' if 'context_window' in msg else entry.get('limits_source') or 'assumed_default',
                      # Anthropic: from the model list capability; OpenAI Responses: attempted, disabled for the run on a 4xx.
                      **{k:msg[k] for k in ('max_images','reasoning_effort') if k in msg},
-                     'native':bool(entry.get('native_compaction')) or (self.catalog is not None and provider=='openai' and models.endpoint(provider)['api']=='openai-responses')}
+                     **({'target':msg['context_target']} if msg.get('context_target') else {}),  # ADR-0017 working-context target
+                     'native':bool(entry.get('native_compaction')) or (self.catalog is not None and provider=='openai' and providers.endpoint(provider)['api']=='openai-responses')}
             p=self.factory(provider,model)
             for k,attr in (('max_images','images'),('reasoning_effort','reasoning_effort')):
                 if k in msg and not hasattr(p,attr): await p.close(); raise ValueError(f'{k} is supported only by the openai-chat adapter')
@@ -207,9 +210,11 @@ class Service:
                 # approve_tools: operator grant naming tools whose calls each wait for an operator decision (Q07); part of the policy.
                 approve=msg.get('approve_tools',[])
                 if not isinstance(approve,list) or len(approve)>32 or any(not isinstance(x,str) for x in approve): raise ValueError('approve_tools must be a list of tool names')
+                deny=msg.get('deny_commands',[])  # ADR-0017: operator-excluded executables; part of the policy, so repeated on resume
+                if not isinstance(deny,list) or len(deny)>64: raise ValueError('deny_commands must be a list of up to 64 executable names')
                 # line_arguments: file-tool text only as arrays of lines (endpoints that cut multi-line string arguments; ADR-0014).
                 if not isinstance(msg.get('line_arguments',False),bool): raise ValueError('line_arguments must be boolean')
-                tools=self._tools(mode,image,key,allow_write,resolver,read_paths,language_server(msg.get('language_server')),web,device,skills,approve,msg.get('line_arguments',False))
+                tools=self._tools(mode,image,key,allow_write,resolver,read_paths,language_server(msg.get('language_server')),web,device,skills,approve,msg.get('line_arguments',False),deny,overlay)
                 rid=None
                 def event(kind,payload):
                     if kind!='tool_delta': self.emit('run_event',run_id=rid,kind=kind,data=payload)
@@ -235,8 +240,13 @@ class Service:
                         data['approval']=d; self.state.save(rid,'paused',data)
                     if op=='continue':
                         ob=msg.get('objective_budget')  # ADR-0016 §4: the only way to add to a used objective budget
-                        if ob is not None and (not isinstance(ob,dict) or set(ob)-{'tokens','seconds','segments'}): raise ValueError('objective_budget must be an object with tokens, seconds and/or segments')
-                        k.follow_up(rid,msg['text'],[image_data(tools.path(x)) for x in images],objective_budget=ob)
+                        if ob is not None and (not isinstance(ob,dict) or set(ob)-{'tokens','seconds','segments','requests','repairs'}): raise ValueError('objective_budget must be an object with tokens, seconds, segments, requests and/or repairs')
+                        text=msg.get('text')
+                        if (dd:=msg.get('design_decision')) is not None:  # ADR-0017: the operator's prototype decision, never a model tool
+                            if not isinstance(dd,dict) or set(dd)-{'decision','note'} or not data.get('objective_state'): raise ValueError('design_decision must be {decision, note} on a run with an objective')
+                            text=objective.design_decision(data['objective_state'],data['root'],dd.get('decision'),dd.get('note',''))+(f'\n\n{text}' if text else '')
+                            self.state.save(rid,status,data); self.state.event(rid,'design_decision',data['objective_state']['gate']['decisions'][-1])
+                        k.follow_up(rid,text,[image_data(tools.path(x)) for x in images],objective_budget=ob,repair=msg.get('repair') is True)
                     if op=='recover':
                         try: status,data=k.recover(rid)
                         finally: await tools.close(); await p.close()
@@ -251,8 +261,9 @@ class Service:
                     if not isinstance(msg.get('verify_tests',False),bool) or (msg.get('verify_tests') and not verify): raise ValueError('verify_tests must be boolean and needs verify')
                     # objective (ADR-0016, optional): cumulative budgets and automatic continuation; never applied to ordinary runs
                     obj=msg.get('objective')
-                    if obj is not None and (not isinstance(obj,dict) or set(obj)-{'budget_tokens','budget_seconds','max_segments','constraints'}): raise ValueError('objective must be an object with budget_tokens, budget_seconds, max_segments, constraints')
-                    rid=k.create(task,attachments,verify,protect,msg.get('allow_skips',False),msg.get('verify_tests',False))
+                    if obj is not None and (not isinstance(obj,dict) or set(obj)-{'budget_tokens','budget_seconds','max_segments','constraints','budget_requests','max_repairs','gate','scope'}): raise ValueError('objective must be an object with budget_tokens, budget_seconds, max_segments, constraints, budget_requests, max_repairs, gate, scope')
+                    gate=(obj or {}).get('gate')  # ADR-0017: the model reads the gated stages before it starts, not only at the stop
+                    rid=k.create(task+(f'\n\n{objective.brief(gate)}' if isinstance(gate,dict) else ''),attachments,verify,protect,msg.get('allow_skips',False),msg.get('verify_tests',False))
                     status,data=self.state.load(rid); data.update(ide_write=allow_write,ide_web=web)
                     if obj is not None:
                         try: objective.create(data,task,**obj)
@@ -327,10 +338,16 @@ class Service:
         inputs=msg.get('inputs',{})
         if not isinstance(inputs,dict) or len(inputs)>50 or any(not isinstance(k,str) or not isinstance(v,str) for k,v in inputs.items()): raise ValueError('inputs must map field names to text')
         config['inputs']=inputs
+        if 'first_launch' in msg:
+            if type(msg['first_launch']) is not bool: raise ValueError('first_launch must be true or false')
+            config['first_launch']=msg['first_launch']
         aid=msg.get('audit_id') or uuid.uuid4().hex[:12]
         if not isinstance(aid,str) or not re.fullmatch(r'[a-f0-9]{12}',aid): raise ValueError('audit_id must be 12 hex characters')
+        apps=grant['apps']  # each granted app in turn, one audit id each; a resume names one audit, so one app
+        if msg.get('audit_id') and len(apps)>1: raise ValueError('a resumed audit belongs to one app: grant only that app')
         research=msg.get('research')
         if research is not None and (not isinstance(research,str) or not 0<len(research)<=200): raise ValueError('research must be a public app name or query (<= 200 characters)')
+        if research is not None and len(grant['apps'])>1: raise ValueError('research describes one public app: audit an app with research on its own')
         if msg.get('provider') and (msg['provider'] not in ('openai','anthropic','fixture') or not isinstance(msg.get('model'),str) or not msg['model'].strip()): raise ValueError('reasoning for ambiguous inputs needs --provider and an explicit --model')
         p=self.factory(msg['provider'],msg['model']) if msg.get('provider') else None
         async def go():
@@ -338,9 +355,14 @@ class Service:
                 found=()
                 if research:  # public application research through the web gateway; results are untrusted leads
                     found=(await self._web().search(research,'application_research','auto',5))['untrusted_external_results']
-                r=await run_audit(self.state,grant,None,self.state_dir/'audits',owner={'audit':aid,'workspace':self.workspace_id},
-                                  config=config,reasoner=provider_reasoner(p) if p else None,research=found,name=msg.get('name'),resume=aid,
-                                  log=lambda *a: self.emit('run_event',run_id=aid,kind='audit',data=' '.join(map(str,a))))
+                done=[]
+                for i,app in enumerate(apps):
+                    a_id=aid if i==0 else uuid.uuid4().hex[:12]
+                    done.append(await run_audit(self.state,grant,app,None,self.state_dir/'audits',owner={'audit':a_id,'workspace':self.workspace_id},
+                                  config=config,reasoner=provider_reasoner(p) if p else None,research=found,name=msg.get('name'),resume=a_id,
+                                  log=lambda *a: self.emit('run_event',run_id=aid,kind='audit',data=' '.join(map(str,a)))))
+                r=done[0] if len(done)==1 else {'status':'completed' if all(x['status']=='completed' for x in done) else 'incomplete',
+                                                 'prd_valid':all(x['prd_valid'] for x in done),'apps':done}
                 self.emit('finished',run_id=aid,status=r['status'],reason='',audit=r)
             except asyncio.CancelledError:
                 self.emit('finished',run_id=aid,status='interrupted',reason='audit interrupted; resume with the same audit_id'); raise
@@ -351,11 +373,11 @@ class Service:
         self.emit('reply',id=request,ok=True,run_id=aid)
         self.active=asyncio.create_task(go()); await asyncio.sleep(0)
 
-    def _tools(self,mode,image,key,allow_write,resolver=None,read_paths=(),language_server=None,web=False,device=None,skills=None,approve=(),line_args=False):
-        return Tools(self.root,Executor(self.root,mode,image,read_paths),key,allow_write=allow_write,index=self._index(),
+    def _tools(self,mode,image,key,allow_write,resolver=None,read_paths=(),language_server=None,web=False,device=None,skills=None,approve=(),line_args=False,deny_commands=(),overlay=()):
+        return Tools(self.root,Executor(self.root,mode,image,read_paths,overlay),key,allow_write=allow_write,index=self._index(),
             capability_resolver=resolver,blobs=self.state_dir/(self.workspace_id+'-blobs'),
             ide=self.ide_request if self.ide_capable else None,language_server=language_server,documents=self.documents,web=self._web() if web else None,
-            device=device,audit_dir=self.state_dir/'audits',skills=skills,approve=approve,line_args=line_args)
+            device=device,audit_dir=self.state_dir/'audits',skills=skills,approve=approve,line_args=line_args,deny_commands=deny_commands)
 
     def _diff(self,rid,limit=200_000):
         """Unified diff of each file this run changed: recorded pre-image (blob store) against the current content."""

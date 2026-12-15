@@ -6,6 +6,7 @@ Exact colours are deliberately not reported: the redesign defines its own palett
 Measurements are geometry, never style: corner radius, elevation and typeface cannot be read from the tree and are
 reported as not observed. Only standard-library code is used: the agent runtime ships no imaging library."""
 import colorsys, re, struct, zlib
+from pathlib import Path
 from collections import Counter
 
 # ── screenshot tone ──
@@ -145,3 +146,91 @@ def distinct(variants, limit=6):
         if all(len(sig & signature(c)) / max(1, len(sig | signature(c))) < 0.5 for _, c in kept): kept.append((state, comps))
         if len(kept) == limit: break
     return kept
+
+# ── design-contract gate (pipeline stages 3-6: screen states, direction, tokens, implementation) ──
+# Every check recomputes or cross-references; nothing the model wrote about its own design is trusted. Result shape is the
+# tests/live_cli.py `accept` contract, so failures go back to the model as a repair request (refine on failure).
+REQUIRED_TOKENS = ('bg', 'surface', 'surface-alt', 'ink', 'ink-muted', 'brand', 'on-brand', 'accent', 'success', 'danger', 'outline')
+TEXT_PAIRS = [(t, b) for t in ('ink', 'ink-muted') for b in ('bg', 'surface', 'surface-alt')] + [('on-brand', 'brand')]  # WCAG 1.4.3: 4.5:1
+UI_PAIRS = [(t, 'surface') for t in ('brand', 'accent', 'success', 'danger')]  # WCAG 1.4.11: 3:1; outline too when used for icons/borders
+HEX = re.compile(r'#[0-9A-Fa-f]{6}\b')
+
+def contrast(a, b):
+    """WCAG 2.x contrast ratio of two #RRGGBB colours."""
+    def lum(h):
+        c = [int(h[i:i+2], 16) / 255 for i in (1, 3, 5)]
+        c = [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+def section(md, n):
+    """Body of the `## n.` section of DESIGN.md ('' when absent)."""
+    m = re.search(rf'^## {n}\..*?$(.*?)(?=^## |\Z)', md, re.M | re.S); return m.group(1) if m else ''
+
+def tokens(md):
+    """{token: {'light': hex, 'dark': hex, 'row': text}} from the §2 table: the first two hex values of a row are light, dark."""
+    out = {}
+    for row in section(md, 2).splitlines():
+        cells = [c.strip().strip('`') for c in row.strip().strip('|').split('|')]
+        hexes = HEX.findall(row)
+        if row.lstrip().startswith('|') and len(hexes) >= 2: out[cells[0].replace('_', '-')] = {'light': hexes[0].upper(), 'dark': hexes[1].upper(), 'row': row}
+    return out
+
+def contract(design_md, task_md, prd_md, res_dir=None, src_dir=None):
+    """{'criteria': {id: {'ok', 'error'?}}, 'all_passed', 'not_checked', 'classification'} for DESIGN.md and, when given, the code."""
+    r, nc, tok = {}, {}, tokens(design_md)
+    def check(cid, problems): r[cid] = {'ok': not problems, **({'error': 'AssertionError: ' + '; '.join(problems)} if problems else {})}
+    # G1 every required token has a light and a dark value
+    check('G1-tokens', [f'token {t} has no light and dark hex in DESIGN.md §2' for t in REQUIRED_TOKENS if t not in tok])
+    # G2 every contrast figure the document states is recomputed: a figure matching no plausible pair is invented
+    bad = []
+    for t, v in tok.items():
+        claims = [float(x) for x in re.findall(r'(\d+(?:\.\d+)?):1', v['row'])]
+        on = re.search(r'\bon ([a-z][\w-]*)', v['row']); against = [on.group(1)] if on and on.group(1) in tok else ['bg', 'surface']
+        for claim, mode in zip(claims, ('light', 'dark')):
+            actual = {b: contrast(v[mode], tok[b][mode]) for b in against if b in tok}
+            if actual and all(abs(claim - a) > 0.15 for a in actual.values()):
+                bad.append(f'{t} ({mode}) states {claim}:1, computed ' + ', '.join(f'{a:.2f}:1 on {b}' for b, a in actual.items()))
+    check('G2-stated-contrast', bad)
+    # G3 computed minimums for the pairs the components use, both themes
+    outline_ui = 'outline' in tok and re.search(r'icon|border|stroke', HEX.sub('', tok['outline']['row']), re.I)
+    pairs = [(a, b, 4.5) for a, b in TEXT_PAIRS] + [(a, b, 3.0) for a, b in UI_PAIRS + ([('outline', 'surface')] if outline_ui else [])]
+    check('G3-contrast', [f'{a} on {b} ({m}) is {contrast(tok[a][m], tok[b][m]):.2f}:1, needs {need}:1' for a, b, need in pairs
+                          if a in tok and b in tok for m in ('light', 'dark') if contrast(tok[a][m], tok[b][m]) < need])
+    # G4 every reference screen the design cites exists in the PRD; every screen answers a D-id or states [decided]
+    known = set(re.findall(r'^### S\d+ .*? — (D\d+) \(state', prd_md, re.M))
+    screens = re.findall(r'^### (6\.\d+ [^\n]*)\n(.*?)(?=^### |^## |\Z)', section(design_md, 6) + '\n## ', re.M | re.S)
+    check('G4-traceability', [f'DESIGN.md cites {d}, which the PRD Screen design does not have' for d in sorted(set(re.findall(r'\bD\d{2}\b', design_md)) - known)]
+          + [f'screen "{h}" names no PRD D-id and no [decided] line' for h, body in screens if not re.search(r'\bD\d{2}\b|\[decided', h + body)]
+          + ([] if screens else ['DESIGN.md §6 has no "### 6.n" screen']))
+    # G5 every TASK requirement is mapped to a screen and component
+    ids = re.findall(r'^- \*\*(B\d+)\b', task_md, re.M); mapped = set(re.findall(r'^\|\s*(B\d+)\s*\|', section(design_md, 9), re.M))
+    check('G5-coverage', [f'TASK {i} is not in DESIGN.md §9 coverage' for i in ids if i not in mapped] + ([] if ids else ['TASK.md lists no "- **B<n>" requirement']))
+    # G6 the implementation's colour resources are the contract's tokens (Android values / values-night)
+    if res_dir:
+        bad = []
+        for mode, sub in (('light', 'values'), ('dark', 'values-night')):
+            f = Path(res_dir)/sub/'colors.xml'; xml = f.read_text(encoding='utf-8') if f.is_file() else ''
+            have = {n.replace('_', '-'): h.upper() for n, h in re.findall(r'<color name="([\w]+)">\s*(#[0-9A-Fa-f]{6})\s*<', xml)}
+            bad += [f'{sub}/colors.xml {t} is {have.get(t, "missing")}, DESIGN.md says {v[mode]}' for t, v in tok.items() if have.get(t) != v[mode]]
+        check('G6-tokens-in-code', bad)
+    else: nc['G6-tokens-in-code'] = 'no resource directory given'
+    # G7 screens take colours only from resources: no colour literal in source code
+    if src_dir:
+        lit = re.compile(r'"#[0-9A-Fa-f]{6,8}"|\b0x[fF]{2}[0-9A-Fa-f]{6}\b|Color\.(?:parseColor|rgb|argb)\(|Color\(0x')
+        check('G7-no-colour-literals', [f'{f.relative_to(src_dir)}:{i}: {m.group(0)}' for f in sorted(Path(src_dir).rglob('*')) if f.suffix in ('.java', '.kt', '.dart')
+                                        for i, line in enumerate(f.read_text(encoding='utf-8', errors='replace').splitlines(), 1) if (m := lit.search(line))])
+    else: nc['G7-no-colour-literals'] = 'no source directory given'
+    ok = all(v['ok'] for v in r.values())
+    return {'criteria': r, 'all_passed': ok, 'not_checked': nc, 'classification': 'all_mandatory_verified' if ok and not nc else 'failed' if not ok else 'partial'}
+
+if __name__ == '__main__':
+    import argparse, json
+    p = argparse.ArgumentParser(description='Design-contract gate: recompute DESIGN.md claims against TASK.md, PRD.md and the code')
+    p.add_argument('design'); p.add_argument('--task', required=True); p.add_argument('--prd', required=True)
+    p.add_argument('--res', help='Android res/ directory'); p.add_argument('--src', help='source directory'); p.add_argument('--out', help='write the result JSON here')
+    a = p.parse_args(); rd = lambda f: Path(f).read_text(encoding='utf-8')
+    res = contract(rd(a.design), rd(a.task), rd(a.prd), a.res, a.src)
+    if a.out: Path(a.out).write_text(json.dumps(res, indent=1))
+    print(json.dumps(res, indent=1)); raise SystemExit(0 if res['all_passed'] else 1)

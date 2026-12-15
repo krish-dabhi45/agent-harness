@@ -386,9 +386,9 @@ def test_capability_real_wheel_install_and_reuse(tmp_path):
 # and unsaved-buffer protection. Tests needing the Dart SDK or the sandbox are skipped (not passed) without them.
 import signal
 from agent_harness.execution import Executor
-from agent_harness.language import Documents
-from agent_harness.language import from_units
-from agent_harness.language import to_units
+from agent_harness.index import Documents
+from agent_harness.index import from_units
+from agent_harness.index import to_units
 
 DART = Path.home()/'flutter/bin/cache/dart-sdk/bin/dart'
 SDK = DART.parent.parent.parent.parent.parent  # the Flutter checkout (read-only bind for the sandbox)

@@ -652,7 +652,7 @@ def test_tools_get_a_throwaway_home_outside_the_cache(env):
 # ═══ test_sandbox.py ═══
 # Adversarial tests for the bubblewrap sandbox backend (S01-S12 subset). Real escape attempts, synthetic canaries.
 # Skipped (not passed) when the host cannot run the sandbox; the skip reason names the failed prerequisite.
-from agent_harness import sandbox
+from agent_harness import execution
 from agent_harness.types import Turn
 from test_core import Scripted
 
@@ -725,16 +725,16 @@ def test_timeout_kills_whole_tree(ws):
 def test_task_limit_enforced(ws):
     r=sh(ws,f'{PY} -c "import subprocess\nps=[]\ntry:\n for i in range(700): ps.append(subprocess.Popen([\'sleep\',\'5\']))\n print(\'LEAK\')\nexcept OSError as e: print(\'limited\', len(ps), e.errno)"',timeout=60)
     assert 'limited' in r.text and 'LEAK' not in r.text
-    assert int(r.text.split('limited ')[1].split()[0])<int(sandbox.LIMITS['TasksMax'])
+    assert int(r.text.split('limited ')[1].split()[0])<int(execution.LIMITS['TasksMax'])
 
 def test_memory_limit_enforced(ws,monkeypatch):
-    monkeypatch.setitem(sandbox.LIMITS,'MemoryMax','128M')
+    monkeypatch.setitem(execution.LIMITS,'MemoryMax','128M')
     r=sh(ws,f'{PY} -c "b=b\'x\'*(400*1024*1024); print(\'LEAK\', len(b))"; echo rc=$?')  # touched pages, not lazy zero pages
     # OOM kill shows as the shell's rc=137, or as SIGTERM of the whole scope when systemd stops it first (seen in journal).
     assert 'LEAK' not in r.text and ('rc=137' in r.text or r.text.startswith('exit=-15;'))
 
 def test_missing_prerequisite_refuses_without_fallback(tmp_path,monkeypatch):
-    monkeypatch.setattr(sandbox,'SYSTEM_PATH','/nonexistent')
+    monkeypatch.setattr(execution,'SYSTEM_PATH','/nonexistent')
     e=Executor(tmp_path,'sandbox'); r=run_sandbox(e.run(['/bin/sh','-c','echo should-not-run']))
     assert r.code=='UNSUPPORTED' and 'should-not-run' not in r.text and not e._probe['verified_isolation']
 
@@ -756,6 +756,16 @@ def test_operator_read_path_is_visible_read_only(ws,tmp_path):
     extra=tmp_path/'tools'; extra.mkdir(); (extra/'check.py').write_text('print("visible")\n')
     r=sh(ws,f'{PY} {extra}/check.py; echo x > {extra}/check.py; echo end',read_paths=[str(extra)])
     assert 'visible' in r.text and 'Read-only file system' in r.text and (extra/'check.py').read_text()=='print("visible")\n'
+
+def test_operator_overlay_path_is_writable_inside_and_unchanged_on_the_host(ws,tmp_path):
+    """ADR-0017: a toolchain that writes into itself (Flutter's bin/cache stamps, pub's active_roots) gets a throwaway
+    writable layer; the host directory is never changed, and the grant is part of the run's policy."""
+    sdk=tmp_path/'sdk'; (sdk/'cache').mkdir(parents=True); (sdk/'cache'/'stamp').write_text('host\n')
+    r=sh(ws,f'echo sandbox > {sdk}/cache/stamp; touch {sdk}/cache/new; cat {sdk}/cache/stamp; ls {sdk}/cache',overlay_paths=[str(sdk)])
+    assert 'sandbox' in r.text and 'new' in r.text and 'Read-only' not in r.text, r.text
+    assert (sdk/'cache'/'stamp').read_text()=='host\n' and not (sdk/'cache'/'new').exists()
+    assert Tools(ws,Executor(ws,'sandbox',overlay_paths=[str(sdk)])).policy()['overlay_paths']==[str(sdk)]
+    assert 'overlay_paths' not in Tools(ws,Executor(ws,'sandbox')).policy(), 'runs without overlays keep their old policy and still resume'
 
 
 # ═══ test_skills.py ═══

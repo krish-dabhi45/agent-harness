@@ -17,6 +17,17 @@ DENY = re.compile(r'\b(delete|remove|erase|reset|clear (all|data)|wipe|buy|purch
 ERRORISH = re.compile(r"\b(?:must|invalid|required|error|failed|cannot|can't|incorrect|wrong|try again|too (?:short|long)|"
                       r"not (?:valid|allowed|match|recognized|accepted)|(?:enter|use|choose|provide|type) an? (?:valid|correct|different))\b", re.I)
 
+# The control that moves a first-launch intro forward. Skip is the last resort: it proves once-ness but shows fewer pages.
+FORWARD = re.compile(r"^\W*(?:continue|next|get started|start|start now|let'?s (?:go|start|begin)|begin|done|got it|ok|okay|i agree|agree|accept)\W*$", re.I)
+SKIP = re.compile(r'^\W*skip\W*$', re.I)
+
+def forward(els):
+    """Event id of the intro's forward control on this screen (labelled Continue, Next, Done, ...; Skip only when none), or None."""
+    for rx in (FORWARD, SKIP):
+        for ev, kind, e in events_of(els):
+            if kind == 'tap' and any(rx.match(x or '') for x in (e.get('text'), e.get('label'))): return ev
+    return None
+
 def infer_input(field, errors, n):
     """A value the rejection message itself asks for, or None. Derived only from the app's error text and the field's
     name; the explorer never guesses business formats it was not told."""
@@ -194,6 +205,37 @@ class Explorer:
             await asyncio.sleep(2 * wait); obs = await self.observe()
         return obs
 
+    async def first_launch(self):
+        """Operator-granted only (it clears the app's data): what a first launch shows and whether it shows once. Clear the
+        data, cold-launch, tap the intro's forward control until none is left (at most intro_steps), then force-stop and
+        relaunch with the data kept, then press Back there. Only observations are stored; the PRD states them as such."""
+        await self.d.clear_data()
+        # pages of one intro often share a layout (one content-free state); a page is new when its texts differ too
+        obs = await self.launched(); fresh, walk = obs['state'], []; seen = {(obs['state'], frozenset(texts(obs)))}
+        for _ in range(self.cfg.get('intro_steps', 12)):
+            ev = forward(obs['elements']) if self.d.in_app(obs) else None
+            if not ev: break
+            # each page's texts and the control's own label are kept here: pages sharing one state keep only page 1's elements
+            shown = [e['text'] for e in obs['elements'] if e.get('text')][:4]
+            control = next(e.get('text') or e.get('label') for x, _, e in events_of(obs['elements']) if x == ev)
+            new = await self.do(obs, ev, 'first_launch')
+            if new is None: break
+            walk.append([obs['state'], ev, new['state'], shown, control]); obs = new
+            if (page := (new['state'], frozenset(texts(new)))) in seen: break  # a forward tap that changes nothing (or loops) ends the walk
+            seen.add(page)
+        rel = await self.launched()
+        self._step(obs['state'], 'launch:relaunch', rel['state'], 'first_launch', 0, {'left_app': not self.d.in_app(rel)})
+        reached = [w[2] for w in walk]
+        if rel['state'] == fresh: result = 'no_intro' if not walk else 'repeats'
+        elif rel['state'] in reached: result = 'once'
+        else: result = 'unresolved'  # the relaunch opened a screen the walk never reached
+        intro = [w[0] for w in walk[:reached.index(rel['state'])+1]] if result == 'once' else []
+        for w in walk if result == 'once' else []: self._mark(w[0], w[1], 'done', to=w[2])  # a single-time intro is never reachable again
+        back = await self.do(rel, 'key:back', 'first_launch') if self.d.in_app(rel) else None
+        self.stats['first_launch'] = {'fresh': fresh, 'walk': walk, 'relaunch': rel['state'], 'result': result, 'intro': intro,
+                                      'back_to': back['state'] if back and self.d.in_app(back) else None}
+        self._save(); self.log('first launch', result, f'{len(walk)} forward taps')
+
     def route(self, start):
         """Path to the current navigation target while it is reachable and unexplored; otherwise pick the nearest new one.
         Holding the target (DroidBot's __nav_target) stops oscillating between two equally near targets."""
@@ -317,6 +359,7 @@ class Explorer:
         self._clock = (self.stats['elapsed'], t0)  # time budget is cumulative across resumes
         self.log('audit', self.id, 'resumed' if resumed else 'started')
         try:
+            if self.cfg.get('first_launch') and 'first_launch' not in self.stats: await self.first_launch()
             obs = await self.launched(); outside = 0; caused = False; ads = 0; status = None
             while self.stats['steps'] < self.cfg['max_steps'] and self.stats['interactions'] < self.cfg['max_actions'] and self._elapsed() < self.cfg['max_seconds']:
                 if getattr(self.d, 'is_ad', lambda o: False)(obs):
@@ -325,11 +368,14 @@ class Explorer:
                     if ads > 10:  # not an error of the app or the device: the audit ends with what it observed, and says why
                         self.stats['blocked_by'] = f'an ad ({obs["activity"]}) could not be dismissed with Back or a relaunch; ads are never tapped'
                         status = 'blocked'; break
-                    await asyncio.sleep(self.cfg.get('ad_wait', 3))
+                    # ADR-0017 live: Back closed the launch ad once its countdown ended, but 4 Backs 3 s apart did not; waits grow (3+6+9+12 s)
+                    await asyncio.sleep(self.cfg.get('ad_wait', 3) * min(ads, 4))
                     # Back first; a relaunch brings the app's own task in front of an ad hosted by another package (e.g. a remote ad process)
-                    if ads == 5: await self.d.launch(restart=True); self.stats['restarts'] += 1; ev = 'relaunch'
-                    else: await self.d.recover_back(); ev = 'key:back'
-                    new = await self.observe(); self._step(obs['state'], ev, new['state'], 'recover', 0, {'from': 'ad: '+obs['activity'], 'values_seen': self.visible(new)}); obs = new
+                    # ADR-0017 live: this relaunch observed the splash at once, recorded it as a state with no route, and the audit
+                    # ended after 32 of 400 steps; relaunches wait the splash out like the first launch
+                    if ads == 5: new = await self.launched(); self.stats['restarts'] += 1; ev = 'relaunch'
+                    else: await self.d.recover_back(); ev = 'key:back'; new = await self.observe()
+                    self._step(obs['state'], ev, new['state'], 'recover', 0, {'from': 'ad: '+obs['activity'], 'values_seen': self.visible(new)}); obs = new
                     continue
                 ads = 0
                 if not self.d.in_app(obs):  # another app or a system window (ANR, permission prompt)
@@ -339,8 +385,9 @@ class Explorer:
                     # Back only to leave a window the explorer's own last action opened; never input into an app that was
                     # already in front (e.g. the user's app at start): relaunch the authorized app instead.
                     if outside == 1 and caused: await self.d.recover_back(); ev = 'key:back'
-                    else: await self.d.launch(restart=True); self.stats['restarts'] += 1; ev = 'relaunch'
-                    new = await self.observe(); self._step(obs['state'], ev, new['state'], 'recover', 0, {'from': front, 'values_seen': self.visible(new)}); obs = new
+                    else: new = await self.launched(); self.stats['restarts'] += 1; ev = 'relaunch'
+                    if ev == 'key:back': new = await self.observe()
+                    self._step(obs['state'], ev, new['state'], 'recover', 0, {'from': front, 'values_seen': self.visible(new)}); obs = new
                     continue
                 outside = 0; caused = True  # the next foreign window, if any, is one this action opened
                 ev = self.next_event(obs['state'])
@@ -391,15 +438,20 @@ class Explorer:
                 'stats': json.loads(stats)}
 
 def device_grant(g):
-    """Validate an operator's device grant: {'serial', 'package', 'allow': [regex of labels authorized despite DENY]}."""
+    """Validate an operator's device grant: {'serial', 'apps': [Android packages, any number], 'allow': [regex of labels
+    authorized despite DENY]}. One app may also be given as 'package'. ADR-0017: a new app may be derived from many references."""
     from .device import PACKAGE
     if not isinstance(g, dict) or not isinstance(g.get('serial'), str) or not re.fullmatch(r'[A-Za-z0-9._:-]{1,64}', g['serial']): raise ValueError('device.serial must be an adb serial')
-    if not isinstance(g.get('package'), str) or not PACKAGE.fullmatch(g['package']): raise ValueError('device.package must be an Android package name')
+    apps = g.get('apps', [g['package']] if 'package' in g else None)
+    if not isinstance(apps, list) or not apps or any(not isinstance(x, str) or not PACKAGE.fullmatch(x) for x in apps) or len(set(apps)) != len(apps):
+        raise ValueError('device.apps must be a non-empty list of distinct Android package names')
     allow = g.get('allow', [])
     if not isinstance(allow, list) or len(allow) > 20 or any(not isinstance(x, str) or not 0 < len(x) <= 100 for x in allow): raise ValueError('device.allow must be up to 20 label patterns')
     for x in allow: re.compile(x)
-    if not isinstance(g.get('install', False), bool): raise ValueError('device.install must be boolean')
-    return {'serial': g['serial'], 'package': g['package'], 'allow': allow} | ({'install': True} if g.get('install') else {})
+    for k in ('install', 'clean_install'):
+        if not isinstance(g.get(k, False), bool): raise ValueError(f'device.{k} must be boolean')
+    if g.get('clean_install') and not g.get('install'): raise ValueError('device.clean_install needs device.install')
+    return {'serial': g['serial'], 'apps': apps, 'allow': allow} | {k: True for k in ('install', 'clean_install') if g.get(k)}
 
 def provider_reasoner(provider):
     """One model turn per ambiguous input: the question, the screen elements and the native screenshot. No tools."""
@@ -411,12 +463,13 @@ def provider_reasoner(provider):
         return {'text': turn.text, 'tokens': turn.tokens}
     return ask
 
-async def run_audit(state, grant, lease_dir, out_dir, *, owner, config=None, reasoner=None, research=(), name=None, resume=None, log=None):
-    """Explore the granted app on the granted device, then write PRD.md, evidence.md and prd.json for the audit."""
+async def run_audit(state, grant, package, lease_dir, out_dir, *, owner, config=None, reasoner=None, research=(), name=None, resume=None, log=None):
+    """Explore one granted app on the granted device, then write PRD-1.md (functional), PRD-2.md (design, navigation, onboarding), evidence.md and prd.json."""
     from pathlib import Path
     from .device import AndroidDevice
     from .prd import generate
-    d = AndroidDevice(grant['serial'], grant['package'], lease_dir, owner)
+    if package not in grant['apps']: raise ValueError(f'{package} is not in the device grant')
+    d = AndroidDevice(grant['serial'], package, lease_dir, owner)
     await d.open()
     try:
         ex = Explorer(d, state, resume, {**(config or {}), 'allow': grant['allow']}, reasoner, log)
@@ -424,6 +477,7 @@ async def run_audit(state, grant, lease_dir, out_dir, *, owner, config=None, rea
     finally: await d.close()
     r = generate(state.db, ex.id, name, research)
     out = Path(out_dir)/ex.id; out.mkdir(parents=True, exist_ok=True)
-    (out/'PRD.md').write_text(r['markdown'], encoding='utf-8'); (out/'evidence.md').write_text(r['evidence'], encoding='utf-8')
+    (out/'PRD-1.md').write_text(r['prd1'], encoding='utf-8'); (out/'PRD-2.md').write_text(r['prd2'], encoding='utf-8')
+    (out/'evidence.md').write_text(r['evidence'], encoding='utf-8')
     (out/'prd.json').write_text(json.dumps({**r['structured'], 'problems': r['problems'], 'audit': summary}, indent=1, ensure_ascii=False), encoding='utf-8')
-    return {**summary, 'prd': str(out/'PRD.md'), 'prd_valid': not r['problems'], 'problems': r['problems']}
+    return {**summary, 'prd': [str(out/'PRD-1.md'), str(out/'PRD-2.md')], 'prd_valid': not r['problems'], 'problems': r['problems']}

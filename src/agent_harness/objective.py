@@ -13,60 +13,172 @@ A model that finishes without a check is `complete_unverified`, never verified. 
   improving check.
 
 One segment without progress gets a single bounded replanning prompt. A second one stops the objective (blocked)."""
-import time, uuid
+import fnmatch, hashlib, json, posixpath, time, uuid
+from pathlib import Path
 
-STATUSES = ('active', 'paused', 'blocked', 'budget_limited', 'complete_unverified', 'verified')
+STATUSES = ('active', 'paused', 'blocked', 'budget_limited', 'complete_unverified', 'verified', 'awaiting_approval')
+# ADR-0017 design approval gate: artifacts an approval binds to. 'prototype' (its source) is recorded but not re-checked in
+# production, where it is meant to grow into the application; every other bound artifact must stay as approved.
+GATE_ROLES = ('prd1', 'prd2', 'design', 'prototype', 'screenshots', 'limitations')
+GATE_REQUIRED = ('prd1', 'prd2', 'prototype', 'screenshots')
+GATE_FROZEN = tuple(r for r in GATE_ROLES if r != 'prototype')
+DECISIONS = ('approve', 'reject', 'revise')
 # Segment statuses after which more work can usefully continue automatically.
 CONTINUABLE = ('budget_exhausted', 'incomplete')
 MAX_SEGMENTS = 10
 
-def create(data, text, *, budget_tokens=None, budget_seconds=None, max_segments=MAX_SEGMENTS, constraints=()):
-    """Attach an objective to a new run's data. Budgets are cumulative over all segments; None = no limit of that kind."""
-    for name, v in (('budget_tokens', budget_tokens), ('budget_seconds', budget_seconds)):
+def create(data, text, *, budget_tokens=None, budget_seconds=None, max_segments=MAX_SEGMENTS, constraints=(), budget_requests=None, max_repairs=None, gate=None, scope=None):
+    """Attach an objective to a new run's data. Budgets are cumulative over all segments, continuations and repair messages;
+    None = no limit of that kind. requests counts physical provider attempts (retries included); repairs counts repair
+    messages (failed operator checks returned to the model, kernel or driver)."""
+    for name, v in (('budget_tokens', budget_tokens), ('budget_seconds', budget_seconds), ('budget_requests', budget_requests)):
         if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v <= 0): raise ValueError(f'objective {name} must be a positive integer or null')
     if not isinstance(max_segments, int) or isinstance(max_segments, bool) or not 1 <= max_segments <= 1000: raise ValueError('objective max_segments must be 1-1000')
+    if max_repairs is not None and (not isinstance(max_repairs, int) or isinstance(max_repairs, bool) or max_repairs < 0): raise ValueError('objective max_repairs must be a non-negative integer or null')
     if not isinstance(constraints, (list, tuple)) or len(constraints) > 32 or any(not isinstance(c, str) or len(c) > 2000 for c in constraints): raise ValueError('objective constraints must be up to 32 strings')
     if not isinstance(text, str) or not text.strip(): raise ValueError('objective text required')
+    if scope is not None and (not isinstance(scope, (list, tuple)) or not 0 < len(scope) <= 64 or any(not isinstance(x, str) or not 0 < len(x) <= 256 for x in scope)):
+        raise ValueError('objective scope must be 1-64 workspace path patterns')
+    if gate is not None:
+        if not isinstance(gate, dict) or set(gate) - set(GATE_ROLES) or set(GATE_REQUIRED) - set(gate) or any(not isinstance(v, str) or not v or v.startswith('/') or '..' in Path(v).parts for v in gate.values()):
+            raise ValueError(f'objective gate must map {", ".join(GATE_REQUIRED)} (and optionally design, limitations) to workspace-relative paths')
     data['objective'] = text
     data['objective_state'] = {'id': uuid.uuid4().hex[:16], 'status': 'active', 'constraints': list(constraints),
         'completion': 'operator check passes' if data.get('verify') else 'no operator check: model completion is recorded as unverified',
-        'budgets': {'tokens': budget_tokens, 'seconds': budget_seconds, 'segments': max_segments},
-        'start': {'tokens': data.get('tokens_used', 0), 'api_attempts': data.get('api_attempts', 0), 'at': time.time(), 'unknown': _unknown(data)},
-        'used': {'tokens': 0, 'seconds': 0.0, 'segments': 0, 'api_attempts': 0}, 'segments': [], 'replans': 0, 'stop_reason': None}
+        'budgets': {'tokens': budget_tokens, 'seconds': budget_seconds, 'segments': max_segments, 'requests': budget_requests, 'repairs': max_repairs},
+        'start': {'tokens': data.get('tokens_used', 0), 'api_attempts': data.get('api_attempts', 0), 'at': time.time(), 'unknown': _unknown(data), 'repairs': data.get('repairs', 0)},
+        'used': {'tokens': 0, 'seconds': 0.0, 'segments': 0, 'api_attempts': 0, 'requests': 0, 'repairs': 0}, 'segments': [], 'replans': 0, 'stop_reason': None}
+    if scope is not None: data['objective_state']['scope'] = list(scope)
+    if gate is not None:
+        data['objective_state']['gate'] = {'stage': 'prototype', 'status': 'open', 'bind': dict(gate), 'submitted': None, 'decisions': []}
     return data['objective_state']
+
+def brief(bind):
+    """ADR-0017: the gate's stages and bound files as the model reads them (first message and every prototype-stage
+    continuation). Without it the model only learns of the gate when it finishes, after it has built the whole app."""
+    return ('Design approval gate (enforced by the harness):\n'
+            '1. Prototype stage (first). Before any production logic, build an interactive prototype to test the UI/UX of PRD-2 against PRD-1: '
+            'the real screens, components and navigation in the target framework, every screen reachable by tapping, realistic fixture data '
+            'instead of real persistence or logic, each prototype-only behaviour marked "PROTOTYPE:" in code. Build and install it, then capture '
+            'every screen and state as PNGs with device_capture. Required files: ' + ', '.join(f'{r}: {p}' for r, p in bind.items()) + '. '
+            'Then finish your reply: the harness freezes these files and waits for the operator to approve, reject or revise. You cannot approve it.\n'
+            '2. Production stage, only after a message saying APPROVED: implement the functional requirements on the approved prototype, '
+            'without changing the approved files.')
+
+def in_scope(o, path):
+    """ADR-0017 §2: whether a file change counts as this objective's progress. Without a scope every change counts (ADR-0016);
+    with one, only paths matching its fnmatch patterns ('*' also crosses '/'), so scratch files and detours are not progress."""
+    s = o.get('scope')
+    return not s or any(fnmatch.fnmatchcase(posixpath.normpath(path), pat) for pat in s)
+
+def _digests(root, bind, roles=GATE_ROLES):
+    from .verify import digest
+    return {r: digest(Path(root) / p) for r, p in bind.items() if r in roles}
+
+def design_changed(o, root):
+    """In the production stage: the approved artifacts (all but the prototype source) that changed since approval, else []."""
+    g = o.get('gate')
+    if not g or g['stage'] != 'production': return []
+    now = _digests(root, g['bind'], GATE_FROZEN)
+    return [f'{r} ({g["bind"][r]})' for r, d in now.items() if d != g['submitted']['digests'].get(r)]
+
+def _submit(o, root):
+    """Freeze the prototype stage's artifacts for the operator's review; returns the missing required artifacts."""
+    g = o['gate']; d = _digests(root, g['bind'])
+    missing = [f'{r} ({g["bind"][r]})' for r in GATE_REQUIRED if d.get(r) == 'absent']
+    if not missing:
+        g.update(status='submitted', submitted={'at': time.time(), 'digests': d, 'id': hashlib.sha256(json.dumps(d, sort_keys=True).encode()).hexdigest()[:16]})
+    return missing
+
+def design_decision(o, root, decision, note=''):
+    """The operator's decision on the submitted prototype (Service only: no model tool reaches this). Returns the message
+    that continues the conversation. The decision binds to the exact submitted digests; anything changed since is refused."""
+    g = o.get('gate')
+    if decision not in DECISIONS: raise ValueError(f'design decision must be one of {", ".join(DECISIONS)}')
+    if not isinstance(note, str) or len(note) > 4000: raise ValueError('design decision note must be a string of at most 4000 characters')
+    if not g or g['status'] != 'submitted' or o['status'] != 'awaiting_approval': raise ValueError('no prototype is awaiting a design decision in this run')
+    if decision != 'approve' and not note.strip(): raise ValueError('a reject or revise decision needs a note saying what to change')
+    now = _digests(root, g['bind'])
+    if (changed := [r for r, d in now.items() if d != g['submitted']['digests'].get(r)]):
+        raise ValueError(f'the submitted artifacts changed after submission ({", ".join(changed)}); a decision can only bind the exact revision reviewed')
+    rec = {'decision': decision, 'note': note, 'at': time.time(), 'by': 'operator', 'submission': g['submitted']['id'], 'digests': g['submitted']['digests'], 'bind': dict(g['bind'])}
+    g['decisions'].append(rec); o['status'], o['stop_reason'] = 'paused', None
+    if decision == 'approve':
+        g.update(stage='production', status='approved')
+        return (f'[operator design decision: APPROVED, submission {rec["submission"]}]' + (f' Note: {note}' if note else '') + '\n'
+                'Production stage. Implement the functional requirements of ' + g['bind']['prd1'] + ' on the approved prototype: keep its screens, '
+                'components and navigation; replace fixture data and prototype-only behaviour with real state, persistence and logic. '
+                f'Do not change the approved artifacts ({", ".join(g["bind"][r] for r in GATE_FROZEN if r in g["bind"])}): any change voids this approval and stops the work for a new review.')
+    g.update(status='open', submitted=None)
+    return (f'[operator design decision: {decision.upper()}, submission {rec["submission"]}] {note}\n'
+            'Return to the design/prototype stage (do not repeat the reference audit). Change what the note asks, re-capture the affected screens, '
+            'and finish again; the prototype is then submitted for another decision.')
 
 def _unknown(data): return data.get('tokens_unknown_requests', 0) + data.get('tokens_unknown_turns', 0)
 
-def raise_budget(o, *, tokens=None, seconds=None, segments=None):
+def raise_budget(o, *, tokens=None, seconds=None, segments=None, requests=None, repairs=None):
     """The operator's explicit authorization of more work: new cumulative totals, never below what is already used."""
-    for kind, v in (('tokens', tokens), ('seconds', seconds), ('segments', segments)):
+    for kind, v in (('tokens', tokens), ('seconds', seconds), ('segments', segments), ('requests', requests), ('repairs', repairs)):
         if v is None: continue
+        o['budgets'].setdefault(kind, None); o['used'].setdefault(kind, 0)
         if not isinstance(v, int) or isinstance(v, bool) or v <= o['used'][kind]: raise ValueError(f'objective {kind} budget must be an integer above the {o["used"][kind]} already used')
         o['budgets'][kind] = v
     if o['status'] == 'budget_limited': o['status'], o['stop_reason'] = 'paused', None
 
+def _live(o, data):
+    """Cumulative usage now (mid-segment too): tokens, requests and repairs from the run's counters, seconds including the
+    segment in progress."""
+    u, s = o['used'], o['start']
+    u['tokens'] = data.get('tokens_used', 0) - s['tokens']
+    u['requests'] = u['api_attempts'] = data.get('api_attempts', 0) - s['api_attempts']
+    u['repairs'] = data.get('repairs', 0) - s.get('repairs', 0)
+    return u, u['seconds'] + (time.time() - o['segment_at'] if o.get('segment_at') else 0)
+
 def exhausted(o, data):
     """Why no further inference is authorized for the objective, or None. Unknown usage is never counted as zero."""
-    b, u = o['budgets'], o['used']
+    b = o['budgets']; u, seconds = _live(o, data)
     if b['tokens'] is not None and (n := _unknown(data) - o['start'].get('unknown', 0)) > 0:
         return f'token usage of {n} model request(s) is unknown, so the {b["tokens"]}-token budget cannot be verified'
-    for kind, unit in (('tokens', ''), ('seconds', ' s'), ('segments', '')):
-        if b[kind] is not None and u[kind] >= b[kind]: return f'objective {kind} budget used: {u[kind]}{unit} of {b[kind]}{unit}'
+    for kind, unit, have in (('tokens', '', u['tokens']), ('seconds', ' s', round(seconds, 1)), ('segments', '', u['segments']), ('requests', '', u['requests']), ('repairs', '', u['repairs'])):
+        lim = b.get(kind)
+        # repairs: the limit is the number allowed, so only exceeding it stops; the others stop once fully used
+        if lim is not None and (have > lim if kind == 'repairs' else have >= lim): return f'objective {kind} budget used: {have}{unit} of {lim}{unit}'
     return None
+
+def gate(data):
+    """Checked by the kernel before every provider request of a run with an active objective: (run status to stop with, or
+    None; why; tokens left in the objective's budget, or None when it has no token budget). A used budget stops as
+    budget_exhausted; a design awaiting or needing the operator's decision stops as blocked. The kernel caps the request's reservation
+    (estimated input plus output allowance) to that remainder, so one segment can no longer overshoot the objective."""
+    o = data.get('objective_state')
+    if o and o.get('status') == 'awaiting_approval': return 'blocked', 'the prototype awaits the operator\'s design decision; no request is sent before it', None
+    if not o or o.get('status') not in ('active', 'paused'): return None, None, None
+    if (why := exhausted(o, data)): return 'budget_exhausted', why, None
+    if (changed := design_changed(o, data['root'])): return 'blocked', 'approved design artifacts changed: ' + ', '.join(changed) + '; stopped before the next request for the operator\'s review', None
+    return None, None, (o['budgets']['tokens'] - o['used']['tokens'] if o['budgets']['tokens'] is not None else None)
 
 def active(data): return (data.get('objective_state') or {}).get('status') in ('active', 'paused')
 
 def decide(status, data, o, seg_start):
     """Record the segment that just ended and return ('continue', prompt) or ('stop', None); sets o['status'] and stop_reason."""
-    used = o['used']; used['segments'] += 1
-    used['tokens'] = data.get('tokens_used', 0) - o['start']['tokens']; used['api_attempts'] = data.get('api_attempts', 0) - o['start']['api_attempts']
-    used['seconds'] = round(used['seconds'] + time.time() - seg_start['at'], 1)
+    used = o['used']; used['segments'] += 1; _live(o, data)
+    used['seconds'] = round(used['seconds'] + time.time() - seg_start['at'], 1); o.pop('segment_at', None)
     mutations = data.get('mutations', 0) - seg_start['mutations']
+    if o.get('scope'): mutations = data.get('scoped_mutations', 0) - seg_start.get('scoped_mutations', 0)
     observed = (data.get('progress') or {}).get('device_new', 0) - seg_start.get('device_new', 0)  # new device evidence: verification work
     v = (data.get('verification') or {}).get('counts') or {}
     o['segments'].append({'n': used['segments'], 'status': status, 'reason': (data.get('reason') or '')[:300], 'tokens': data.get('tokens_used', 0) - seg_start['tokens'],
                           'mutations': mutations, 'device_observations': observed, 'verification': {k: v.get(k) for k in ('passed', 'failed', 'total')} if v else None})
     def stop(st, why): o['status'], o['stop_reason'] = st, why; return 'stop', None
+    g = o.get('gate')
+    if g and (changed := design_changed(o, data['root'])):
+        _submit(o, data['root']); g['stage'] = 'prototype'
+        return stop('awaiting_approval', 'approved design artifacts changed in production (' + ', '.join(changed) + '): the approval no longer covers them; the operator must decide on the changed revision')
+    if g and g['stage'] == 'prototype' and status in ('checks_passed', 'unverified'):
+        if not (missing := _submit(o, data['root'])):
+            return stop('awaiting_approval', f'prototype stage finished; submission {g["submitted"]["id"]} awaits the operator\'s design decision (approve, reject or revise)')
+        if (why := exhausted(o, data)): return stop('budget_limited', why)
+        return 'continue', prompt(o, status, data) + '\nThe prototype stage is not finished: missing ' + ', '.join(missing) + '. Produce them, then finish.'
     if status == 'checks_passed': return stop('verified', data.get('reason'))
     if status == 'unverified': return stop('complete_unverified', 'the model finished; no operator check exists to verify the objective')
     if status in ('cancelled', 'paused') and data.get('code') != 'CONTEXT_BUDGET_EXHAUSTED':
@@ -85,12 +197,13 @@ def _improved(o):
 
 def prompt(o, status, data, replan=False):
     b, u = o['budgets'], o['used']
-    left = ', '.join(f'{k} {b[k]-u[k]:g}' for k in ('tokens', 'seconds', 'segments') if b[k] is not None) or 'no cumulative limit'
+    left = ', '.join(f'{k} {b[k]-u.get(k, 0):g}' for k in ('tokens', 'seconds', 'segments', 'requests', 'repairs') if b.get(k) is not None) or 'no cumulative limit'
     text = [f'[objective {o["id"]}: automatic continuation {u["segments"]+1}]',
             f'The last segment ended with {status}: {(data.get("reason") or "")[:200]}', f'Budget left: {left}.',
             'Audit the objective requirement by requirement against evidence in the workspace (files, command output, check results). '
             'Do only what is still missing; do not redo completed work. Completion counts only when it is proven by a check or evidence, not by finding no obvious gap.']
     if o['constraints']: text.insert(1, 'Constraints: ' + '; '.join(o['constraints']))
+    if (g := o.get('gate')) and g['stage'] == 'prototype': text.append(brief(g['bind']))
     failed = (data.get('progress') or {}).get('failed') or []
     if failed: text.append('Strategies that already failed (do not retry them or a variant): ' + ' | '.join(f"{f['what']}: {'; '.join(f['calls'])[:300]}" for f in failed[-5:]))
     if replan: text.append('The last segment changed no files and improved no check. First write a short revised plan (what failed, what you will do differently), then act on it. '
@@ -103,7 +216,8 @@ async def pursue(k, rid, emit, pause=None):
         st, data = k.state.load(rid); o = data['objective_state']
         if (why := exhausted(o, data)):  # e.g. an operator message on a used budget: no inference without new authorization
             o['status'], o['stop_reason'] = 'budget_limited', why; k.state.save(rid, st, data); emit('objective', {'id': o['id'], 'status': o['status'], 'used': o['used'], 'stop_reason': why}); return st, data
-        seg_start = {'at': time.time(), 'tokens': data.get('tokens_used', 0), 'mutations': data.get('mutations', 0), 'device_new': (data.get('progress') or {}).get('device_new', 0)}
+        o['segment_at'] = time.time(); k.state.save(rid, st, data)  # lets the kernel's per-request gate count this segment's time
+        seg_start = {'at': o['segment_at'], 'tokens': data.get('tokens_used', 0), 'mutations': data.get('mutations', 0), 'scoped_mutations': data.get('scoped_mutations', 0), 'device_new': (data.get('progress') or {}).get('device_new', 0)}
         status, data = await k.run(rid, pause_after_turns=pause)
         o = data['objective_state']; verdict, text = decide(status, data, o, seg_start)
         if verdict == 'continue': o['status'] = 'active'
