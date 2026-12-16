@@ -1521,13 +1521,17 @@ def _gate_ws(tmp_path):
     from agent_harness import design as D
     ws = tmp_path/'gate'; (ws/'app'/'lib').mkdir(parents=True); (ws/'proto').mkdir()
     for f in ('PRD-1.md', 'PRD-2.md'): (ws/f).write_text((EXPENSE/f).read_text(encoding='utf-8'), encoding='utf-8')
-    design = (EXPENSE/'DESIGN.md').read_text(encoding='utf-8').replace('{assets}', '- none: an expense ledger needs no imagery; category glyphs come from the platform icon set')
+    design = (EXPENSE/'DESIGN.md').read_text(encoding='utf-8').replace('{assets}', '- none: operator decided an expense ledger needs no imagery; category glyphs come from the platform icon set')
     (ws/'DESIGN.md').write_text(design, encoding='utf-8')
     (ws/'app'/'lib'/'theme.dart').write_text('\n'.join(f'final {t.replace("-", "_")} = [Color(0xFF{v["light"][1:]}), Color(0xFF{v["dark"][1:]})];' for t, v in D.tokens(design).items()))
     (ws/'app'/'lib'/'main.dart').write_text('void main() {}  // PROTOTYPE: fixture expenses\n'); (ws/'proto'/'app.apk').write_bytes(b'PK apk v1')
     build = hashlib.sha256(b'PK apk v1').hexdigest()
     ev = [_capture(ws, f'proto/screens/{n}.png', _png((20 * i, 120, 200)), build, [{'check': 'touch-target', 'severity': 'major', 'element': 'Add', 'detail': '40x40 dp, needs 48x48'}] if i == 0 else ())
           for i, n in enumerate(STATES)]
+    # creative direction rendered on the device, and the builder's review of every capture (android-app-build §2, §4)
+    ev += [_capture(ws, f'directions/{d}-SCR-01.png', _png(c), build) for d, c in (('calm', (240, 240, 230)), ('bold', (30, 90, 200)))]
+    (ws/'DIRECTIONS.md').write_text('calm: a ledger on paper; bold: category colour fields', encoding='utf-8')
+    (ws/'REVIEW.md').write_text('\n'.join(f'pass | {n}.png | hierarchy, labels, colour roles' for n in STATES), encoding='utf-8')
     data = {'root': str(ws), 'tokens_used': 0, 'mutations': 1, 'reason': 'model finished'}
     o = O.create(data, 'x', gate=GATE)
     return ws, data, o, ev

@@ -3,7 +3,7 @@ name: app-audit
 description: Audit an authorized reference Android app with device_audit and judge the resulting PRD - coverage of every screen and state, the Screen design section, unknowns kept as unknowns, never a fact without device evidence. Load before calling device_audit.
 license: MIT (see ../LICENSE; adapted from app-factory app-dev-without-prd audit rules by Krish Dabhi, MIT)
 metadata:
-  version: 1.1.0
+  version: 1.2.0
 ---
 
 # Auditing a reference app
@@ -44,6 +44,13 @@ Check each item and write the result in `AUDIT-REVIEW.md`:
 | Unknowns | Every `inaccessible` item and every `Unresolved behavior` line stays an unknown. List the ones that matter for the product's main job. |
 | Requirements | Functional requirements and acceptance criteria describe behaviour that changes what the user sees. "No visible change" lines are not requirements. |
 | Main job | Name the 2-4 journeys that make up the app's main job, for example prayer → Amen → result, or Bible → book → chapter → read. State which of them the audit reached end to end and which it did not. |
+
+## 3a. Look at the reference as a designer
+
+The audit result attaches `audit/<package>/screens/SHEET-1.png`: every screen design numbered by its `D-nn`. `read_image` the
+other sheets, and the full screenshot of each main-journey screen (`REFERENCE-PRD-2.md` names it under its `D-nn` block).
+Add to `AUDIT-REVIEW.md`, per main-journey screen: `D-nn | job | works: <function to keep> | fails: <what is wrong, as seen>`.
+Describe only what the image shows; this feeds the `reference:` and `improve:` lines of DESIGN.md.
 
 ## 4. Report
 

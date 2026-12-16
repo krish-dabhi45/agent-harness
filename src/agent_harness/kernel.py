@@ -186,7 +186,7 @@ class Kernel:
                 if (o2['path'],o2['revision'])==(o['path'],o['revision']) and o2['start']<=o['start'] and o2['end']>=o['end'] and \
                    ((o2['start'],o2['end'])!=(o['start'],o['end']) or o2.get('output_sha')==o.get('output_sha')): out.add(cid); break
         return out
-    def _prune(self,rid,data,target,emit):
+    def _prune(self,rid,data,target,emit,protect=True):
         """Provider-policy pruning of earlier tool outputs, redundant file reads first; returns pruned count (0 = nothing done)."""
         p=self.provider; history=data['history']
         if not hasattr(p,'prunable'): return 0
@@ -194,18 +194,25 @@ class Kernel:
         if why: emit('compaction_skipped',{'mode':'prune','reason':why}); return 0
         seqs=self.state.context_seqs(rid,data['ctx']['gen'])
         redundant=self._redundant_reads(rid)
-        cands=[(pos,ids) for pos,ids in cands if not seqs[pos][1]]  # already pruned: nothing to gain
-        cands.sort(key=lambda c:(not all(i in redundant for i in c[1]),c[0]))
+        names=_call_names(history)
+        # skill guidance stays (live: the build skill was cut to a placeholder before the UI was written); old screen reads go
+        # first after redundant file reads, since only the latest screen is ever acted on
+        # and the model's last PROTECT_TURNS turns keep their results (live: a target under the unprunable floor pruned each
+        # result one turn after it arrived, and the model re-ran the same command 9 times)
+        turns=[i for i,h in enumerate(history) if h.get('role')=='assistant' or h.get('type')=='function_call']
+        floor=(turns[-PROTECT_TURNS] if len(turns)>=PROTECT_TURNS else 0) if protect else len(history)
+        cands=[(pos,ids) for pos,ids in cands if pos<floor and not seqs[pos][1] and not any(names.get(i) in GUIDANCE_TOOLS for i in ids)]  # already pruned: nothing to gain
+        cands.sort(key=lambda c:(not all(i in redundant for i in c[1]),not all(str(names.get(i)).startswith('device_') for i in c[1]),c[0]))
         chosen={}; est=self._estimate(data)
         for pos,ids in cands:
             if est<=target: break
-            chosen[pos]=self._placeholder(seqs,pos,ids,'pruned by harness to fit the context window')
+            chosen[pos]=self._placeholder(seqs,pos,ids,'pruned')
             est-=max(0,_chars(history[pos])-len(chosen[pos]))//CHARS_PER_TOKEN
         return self._publish(rid,data,chosen,emit,'prune')
     @staticmethod
     def _placeholder(seqs,pos,ids,why):
         seq=seqs[pos][0]
-        return f'[{why}: original is transcript seq {seq} (tool call {", ".join(ids)}); history_get(seq={seq}) returns it exactly]'
+        return f'[{why}; history_get(seq={seq})]'  # short: live, 333 long placeholders held 18k tokens
     def _publish(self,rid,data,chosen,emit,mode):
         """Replace the chosen positions with their placeholders as a new context generation; returns the count (0 = refused)."""
         if not chosen: return 0
@@ -280,6 +287,8 @@ class Kernel:
         if est>trigger:
             n=self._prune(rid,data,prune_to,emit)
             if n: est,how=await self._count(data); self._record(data,emit,'prune',before,est,how,t0,pruned=n)
+            # the window is the hard limit: only then do the latest turns' results go too
+            if est>budget and (n:=self._prune(rid,data,prune_to,emit,protect=False)): est,how=await self._count(data); self._record(data,emit,'prune',before,est,how,t0,pruned=n)
         if est>budget:
             return (f'{EXHAUSTED}: ~{est} input tokens ({how}) exceed the {budget}-token input budget of a {ctx["window"]}-token window '
                     f'({ctx["source"]}) after compaction; protected context is not dropped. Narrow the task or use a larger-context model')
@@ -321,7 +330,8 @@ class Kernel:
         max_turns,max_calls,max_seconds,max_repairs,max_tokens,strict=(limits.get(k,getattr(self,k)) for k in ('max_turns','max_calls','max_seconds','max_repairs','max_tokens','strict_tokens'))
         output_cap=getattr(self.provider,'max_output',None)
         ctx=data.get('context')
-        if ctx and ctx.get('max_output') and output_cap: output_cap=min(output_cap,ctx['max_output'])
+        # The run's limit (operator or endpoint list) replaces the adapter's default; min() kept --max-output above 8192 from ever applying.
+        if ctx and ctx.get('max_output') and output_cap: output_cap=ctx['max_output']
         def emit(kind,payload):
             # Never persist streamed argument fragments a second time; transcript checkpoint retains content.
             if kind not in ('text','tool_delta'): self.state.event(rid,kind,payload)
@@ -636,6 +646,19 @@ def cycle(keys):
         n = k * CYCLE_REPEATS
         if len(keys) >= n and all(keys[-n + i] == keys[-k + i % k] for i in range(n)): return k
     return 0
+
+PROTECT_TURNS = 3  # the latest model turns whose tool results are never pruned
+GUIDANCE_TOOLS = ('skill_load', 'skill_read')  # results never pruned: approved guidance the model must keep following
+
+def _call_names(history):
+    """{tool call id: tool name} across the adapters' history formats (chat tool_calls, Responses items, Anthropic blocks)."""
+    out = {}
+    for h in history:
+        for t in h.get('tool_calls') or (): out[t.get('id')] = (t.get('function') or {}).get('name')
+        if h.get('type') == 'function_call': out[h.get('call_id')] = h.get('name')
+        for b in h['content'] if isinstance(h.get('content'), list) else ():
+            if isinstance(b, dict) and b.get('type') == 'tool_use': out[b.get('id')] = b.get('name')
+    return out
 
 STAGNANT_TURNS = 8  # consecutive model turns with no evidence of progress before a strike
 

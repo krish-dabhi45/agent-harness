@@ -3,7 +3,7 @@ name: app-design-review
 description: Evidence-only review of a mobile prototype or app against PRD-1, PRD-2 and DESIGN.md (production also against the approved prototype screenshots) - harness-measured objective checks first, then the eight-dimension rubric where every score cites a capture and an element line, with actionable findings. Load when reviewing or self-checking screens.
 license: MIT (see ../LICENSE; adapted from app-factory app-qa sections 7-8 by Krish Dabhi, MIT)
 metadata:
-  version: 3.0.0
+  version: 3.2.0
 ---
 
 # Reviewing an app's design
@@ -14,8 +14,10 @@ screenshot area it refers to. A model's score is judgement, not proof: report it
 ## 1. Reach every screen and state
 
 For each screen and state in PRD-2's inventory (`SCR-nn` and its states), reach it on the device through the app's own
-navigation, then `device_capture` it (file `SCR-nn-<state>.png`) and read it with `device_screen`. Capture these states as
-well, when the app has them: empty, filled, selected, error, loading. A screen you cannot reach is a **major** finding.
+navigation (or its `/SCR-nn-<state>` launch route), then `device_capture` it (file `SCR-nn-<state>.png`): the result carries the
+image, so judge it there (a capture taken earlier: `read_image`, at most 4 per request); `device_screen` gives its elements. A score for a screen you did not see is not filed.
+Capture these states as well, when the app has them: empty, filled, selected, error, loading. A screen you cannot reach is a
+**major** finding. A control that only announces itself (a "prototype" message, no destination) is a **major** finding.
 
 Environment variations are set by the operator, never by you (no adb): when the operator provides them, capture Home and the
 most content-heavy screen in dark appearance and at a large font scale. Each capture record holds the measured environment.
@@ -60,6 +62,13 @@ A visual score needs the image: if the captures were not given to you as image i
 A review by the model that built the screens is a **self-check**; only a review by another model or a human, recorded as such,
 is the independent review the release needs. A model-only review never certifies "studio quality".
 
+Judge each capture as a senior designer would, beside the reference screenshot its DESIGN.md entry names (`reference:`):
+- **Hierarchy:** one dominant element; squint at the capture and the main task still stands out.
+- **Colour roles:** colour sits on surfaces that mean something (category, state, hero), not only on a label; a screen of one ink on one ground is a finding.
+- **Honest content:** every number has its label or unit; nothing shown twice; no raw data copied from the reference.
+- **Our words:** no title or label copied from the reference (the capture's `copied-text` finding).
+- **Improvement:** the DESIGN.md `improve:` line is visible in the capture; if not, that is a **major** finding.
+
 ## 4. Comparison
 
 - **Functional:** every mandatory PRD-1 requirement is present and works. One that is missing without an approved scope
@@ -76,7 +85,7 @@ is the independent review the release needs. A model-only review never certifies
 
 ## 5. Findings format
 
-One line per finding in `REVIEW.md` (self-check) or the file the operator names (independent review):
+One line per finding in `REVIEW.md` beside DESIGN.md (self-check; every capture file appears at least once, `pass | <file> | <what you checked>` when it has no finding) or the file the operator names (independent review):
 
 `<critical|major|minor> | SCR-nn/<state> | <capture file> | <check or dimension> | observed: <what is wrong> | repair: <the change required> | obs <id>`
 

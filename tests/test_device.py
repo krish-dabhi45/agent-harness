@@ -479,10 +479,12 @@ def test_one_grant_covers_any_number_of_apps_and_each_call_names_its_app(tmp_pat
     t = Tools(tmp_path, allow_write=False, device=device_grant({'serial': 'sim-1', 'apps': apps}), device_leases=tmp_path/'l')
     assert all(t.entries[n][0]['schema']['properties']['app']['enum'] == apps for n in ('device_screen', 'device_launch', 'device_audit'))
     class Dev:
-        package, used = PKG, []
+        package, used, serial = PKG, [], 'sim-1'
         async def use(s, p): s.used.append(p); s.package = p; return s
         async def launch(s, restart=False): pass
         async def key(s, obs, name): pass
+        async def observe(s, screenshot=False): return {'id': '1'*12, 'ts': 0, 'package': s.package, 'activity': 'Main', 'elements': []}
+        def in_app(s, o): return True
     t.device = d = Dev(); call = lambda name, **a: asyncio.run(t.invoke(Call('c', name, a)))
     try:
         r = call('device_launch'); assert r.code == 'INVALID_ARGUMENT' and 'name the app' in r.text and d.used == [], r.text
@@ -634,7 +636,14 @@ def test_a_resume_without_budgets_continues_instead_of_repeating_the_same_stop(t
         assert re.search(r'^## S\d{2,} ·', ev, re.M) and (tmp_path/'audit'/PKG/'REFERENCE-PRD-1.md').is_file(), ev[:300]
         t.device = SimDevice(fail_at=4)  # a driver failure mid-audit reports the progress made, so repeats are told apart
         r3 = call()
-        assert r3.code == 'NETWORK_ERROR' and re.search(r'so far: \d+ steps, \d+ states; resume with the same audit_id', r3.text), r3.text
+        assert r3.code == 'NETWORK_ERROR' and re.search(r'so far: \d+ steps, \d+ states; its record so far is in .*EVIDENCE\.md.*; resume once with the same audit_id', r3.text), r3.text
+        # live: 53 recorded states stayed in SQLite after driver deaths, so the PRD called an app's reading plans UNKNOWN; the
+        # partial record and its screenshots are exported, and a second failure of the same audit says to stop resuming
+        aid = re.search(r'audit ([0-9a-f]{12}) so far', r3.text).group(1)
+        assert list((tmp_path/'audit'/PKG/'screens').glob('*.png'))
+        t.device = SimDevice(fail_at=1)
+        r4 = call(audit_id=aid)
+        assert r4.code == 'NETWORK_ERROR' and 'do not resume it again' in r4.text, r4.text
     finally: t.device = None; asyncio.run(t.close()); st.close()
 
 def test_an_action_that_kills_the_driver_is_not_retried_on_resume(tmp_path):
@@ -779,7 +788,7 @@ def test_design_contract_gate_recomputes_claims_instead_of_trusting_them(tmp_pat
     errs = D.assets(gen, app, lib, {'SCR-01'})
     assert any('generated imagery needs an authorized image-generation capability' in e for e in errs) and any('A-01: assets/empty.png sha256' in e for e in errs)
     assert D.assets(expense_design(''), app, lib, {'SCR-01'})[0].startswith('Assets: no "| A-nn')
-    assert D.assets(expense_design('- none: a calculator needs no imagery; category glyphs come from the platform'), app, lib, set()) == []
+    assert D.assets(expense_design('- none: operator decided a calculator needs no imagery; glyphs come from the platform'), app, lib, set()) == []
     assert D.image_size(art) == ('png', 8, 6) and D.image_size(b'<svg/>') is None
 
 def test_target_prd_pair_maps_every_mandatory_requirement_and_keeps_unknowns_unknown():

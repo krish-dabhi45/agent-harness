@@ -22,8 +22,8 @@
 | danger | #C62828 | #EF9A9A | use |
 | outline | #767676 | #8A8A8A | use |
 ## 4. Screens
-- SCR-01 Expenses (R-01, R-02): hierarchy: month total first, category totals second, the list third
-- SCR-02 Add expense (R-01): hierarchy: the amount field first, category chips second, Save last
+- SCR-01 Expenses (R-01, R-02): reference: ref:D01; improve: the month total is a small label among equal rows -> a large total heads the screen; hierarchy: month total first, category totals second, the list third
+- SCR-02 Add expense (R-01): reference: none (new screen); improve: entry starts on an empty form with no default -> the amount field is focused with today preset; hierarchy: the amount field first, category chips second, Save last
 ## Assets
 | id | purpose | placement | format | source | licence | path | sha256 | theme | a11y |
 {assets}

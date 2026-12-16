@@ -65,6 +65,48 @@ def tone(png):
     return {'mode': 'dark' if dark > 0.55 else 'light' if dark < 0.25 else 'mixed',
             'families': [(k, round(100 * v / n)) for k, v in fam.most_common(6) if 100 * v / n >= 2]}
 
+def look(png):
+    """Share of clearly coloured pixels (saturation > 0.35, value > 0.25) and the number of 30° hue groups they fall in, between
+    the system bars (rows 6-90 %). Live two-Bible prototype: 0-8 % on every screen and one hue; the references 2-75 % and 7-12."""
+    try: w, h, px = png_rgb(png)
+    except (ValueError, struct.error, zlib.error, IndexError): return None
+    per = (w + 3) // 4; rows = [p for i, p in enumerate(px) if 0.06 * h <= (i // per) * 4 < 0.90 * h]
+    hsv = [colorsys.rgb_to_hsv(*(c / 255 for c in p)) for p in rows]
+    vivid = [x for x, s, v in hsv if s > 0.35 and v > 0.25]
+    return {'coloured': round(len(vivid) / max(1, len(hsv)), 3), 'hues': len({round(x * 12) % 12 for x in vivid})}
+
+MONOCHROME = 0.03  # shortcut: a share below 3 % reads as one ink on one ground; tune on more products' captures
+
+DIGITS = ('111101101101111', '010110010010111', '111001111100111', '111001111001111', '101101111001001',
+          '111100111001111', '111100111101111', '111001001001001', '111101111101111', '111101111001111')  # 3x5 bitmap digits
+
+def png_encode(w, h, rgb):
+    """8-bit RGB PNG from a w*h*3 bytearray (no imaging library in the runtime)."""
+    chunk = lambda k, d: struct.pack('>I', len(d)) + k + d + struct.pack('>I', zlib.crc32(k + d) & 0xffffffff)
+    raw = b''.join(b'\x00' + bytes(rgb[y * w * 3:(y + 1) * w * 3]) for y in range(h))
+    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw, 6)) + chunk(b'IEND', b'')
+
+def sheet(items, cols=6, step=5, gap=10):
+    """One image of many screenshots: [(number, png bytes)] as thumbnails (every `step`-th pixel), each numbered in its top-left
+    corner, so a model sees every recorded screen of an app in one image and reads the full one by its number."""
+    thumbs = [(n, png_rgb(p, step)) for n, p in items]
+    tw = max((w + step - 1) // step for _, (w, _, _) in thumbs); th = max((h + step - 1) // step for _, (_, h, _) in thumbs)
+    rows = (len(thumbs) + cols - 1) // cols; W, H = cols * (tw + gap) + gap, rows * (th + gap) + gap
+    img = bytearray(b'\x80' * (W * H * 3))
+    def put(x, y, c): o = (y * W + x) * 3; img[o:o + 3] = bytes(c)
+    for i, (n, (w, _, px)) in enumerate(thumbs):
+        x0, y0, sw = gap + (i % cols) * (tw + gap), gap + (i // cols) * (th + gap), (w + step - 1) // step
+        for j, c in enumerate(px): put(x0 + j % sw, y0 + j // sw, c)
+        text, k = str(n), 4  # the number: black 3x5 digits at 4x on a white box
+        for x in range(len(text) * 4 * k + k):
+            for y in range(7 * k): put(x0 + x, y0 + y, (255, 255, 255))
+        for d, ch in enumerate(text):
+            for b, on in enumerate(DIGITS[int(ch)]):
+                if on == '1':
+                    for x in range(k):
+                        for y in range(k): put(x0 + k + d * 4 * k + (b % 3) * k + x, y0 + k + (b // 3) * k + y, (0, 0, 0))
+    return png_encode(W, H, img)
+
 # ── components ──
 TOGGLE = re.compile(r'Switch|CheckBox|ToggleButton|RadioButton|CompoundButton')
 def label(e): return e.get('text') or e.get('label') or e.get('hint') or ''
@@ -252,6 +294,9 @@ def assets(design_md, root, src_dir, screens):
     if not body.strip(): return ['DESIGN.md has no "## Assets" section (list each asset, or "- none: <why this product needs no imagery or custom icons>")']
     rows, bad = _rows(body, r'A-\d{2,}'), []
     if not rows and not re.search(r'^\s*[-*]\s+none:\s*\S.{10,}', body, re.M | re.I): return ['Assets: no "| A-nn | purpose | placement | format | source | licence | path | sha256 | theme | a11y |" row and no "- none: <reason>" line']
+    # live: "imagery: none" turned an illustrated reference into one ink on one ground; no imagery is the operator's call
+    if not rows and not re.search(r'^\s*[-*]\s+none:.*\boperator\b', body, re.M | re.I):
+        return ['Assets: "none" is the operator\'s decision ("- none: operator decided <why>"); otherwise give the product a visual device as A-nn rows: native-drawing (gradients, shapes, painted illustration), an icon-library set, or user-provided art']
     code = [f for f in Path(src_dir).rglob('*') if f.is_file() and f.suffix in ('.dart', '.kt', '.java', '.xml', '.yaml', '.swift', '.json')] if src_dir else []
     text = '\n'.join(f.read_text(encoding='utf-8', errors='replace') for f in code if f.stat().st_size < 2_000_000)
     for c in rows:
@@ -284,6 +329,7 @@ def flutter_colours(src_dir):
     """#RRGGBB values written as Flutter Color(0xAARRGGBB) literals in the Dart sources."""
     return {('#' + m.upper()) for f in Path(src_dir).rglob('*.dart') for m in re.findall(r'0x[0-9A-Fa-f]{2}([0-9A-Fa-f]{6})\b', f.read_text(encoding='utf-8', errors='replace'))}
 
+SCHEME_ROLES = ('primaryContainer', 'onPrimaryContainer', 'secondaryContainer', 'onSecondaryContainer')
 THEME_FILE = re.compile(r'theme|token|colou?rs?|palette', re.I)  # the one place colour literals belong
 
 def contract(design_md, prd1_md, prd2_md, res_dir=None, src_dir=None, root=None):
@@ -306,8 +352,10 @@ def contract(design_md, prd1_md, prd2_md, res_dir=None, src_dir=None, root=None)
     for t, v in tok.items():
         claims = [float(x) for x in re.findall(r'(\d+(?:\.\d+)?):1', v['row'])]
         on = re.search(r'\bon ([a-z][\w-]*)', v['row']); against = [on.group(1)] if on and on.group(1) in tok else ['bg', 'surface']
+        # "ink on bg 15.35:1" in the bg row names its own foreground (live: read as bg on bg, 1.00:1)
+        fg = (pair.group(1) if (pair := re.search(r'\b([a-z][\w-]*) on ([a-z][\w-]*)', v['row'])) and pair.group(1) in tok and pair.group(2) in tok else t)
         for claim, mode in zip(claims, ('light', 'dark')):
-            actual = {x: contrast(v[mode], tok[x][mode]) for x in against if x in tok}
+            actual = {x: contrast(tok[fg][mode], tok[x][mode]) for x in against if x in tok}
             if actual and all(abs(claim - y) > 0.15 for y in actual.values()):
                 bad.append(f'{t} ({mode}) states {claim}:1, computed ' + ', '.join(f'{y:.2f}:1 on {x}' for x, y in actual.items()))
     check('G2-stated-contrast', bad)
@@ -322,6 +370,10 @@ def contract(design_md, prd1_md, prd2_md, res_dir=None, src_dir=None, root=None)
     check('G4-traceability', [f'DESIGN.md cites {x}, which PRD-1/PRD-2 do not define' for x in sorted(set(re.findall(r'\b(?:R|SCR|BG)-\d{2,}\b', design_md)) - set(reqs) - screens - bg)]
           + [f'PRD-2 {s} has no entry in the DESIGN.md Screens section' for s in sorted(screens - set(entries))]
           + [f'{s}: the screen entry states no "hierarchy:" (what the eye meets first, second, third, and why)' for s, t in sorted(entries.items()) if not re.search(r'hierarchy:\s*\S', t, re.I)])
+    # G10 the senior designer's critique, per screen: which reference design it answers and what it improves (live: the prototype
+    # copied the reference's titles, tabs and data strings and dropped its imagery; nothing asked what to keep or fix)
+    check('G10-reference-critique', [f'{s}: no "reference: <app>:D-nn or S-nn it answers (or none: new screen)"' for s, t in sorted(entries.items()) if not re.search(r'reference:\s*(?:none\b|\S*?\b[SD]\d{2,}\b)', t, re.I)]
+          + [f'{s}: no "improve: <what fails in the reference, as seen in its screenshot> -> <our change>"' for s, t in sorted(entries.items()) if not re.search(r'improve:\s*(?:(?!\n\s*[-*]\s|hierarchy:)[^;]){8,}?(?:->|→)\s*\S[^;]{7,}', t, re.I)])
     # G5 every mandatory PRD-1 requirement is in the coverage section
     cov = section(design_md, 'Coverage', 'Requirement coverage')
     check('G5-coverage', [f'{x} (mandatory) is not in the DESIGN.md Coverage section' for x, need in reqs.items() if need == 'mandatory' and not re.search(rf'\b{x}\b', cov)])
@@ -346,7 +398,10 @@ def contract(design_md, prd1_md, prd2_md, res_dir=None, src_dir=None, root=None)
         check('G6-tokens-in-code', bad)
     elif dart:
         have = flutter_colours(src_dir)
-        check('G6-tokens-in-code', [f'{t} ({m}) {v[m]} is not defined in the Dart theme (a seed colour alone does not implement the tokens)' for t, v in tok.items() for m in ('light', 'dark') if v[m] not in have])
+        # a ColorScheme(...) without the container roles falls back to Material defaults (live: a purple navigation indicator)
+        partial = [f'{f.relative_to(src_dir)}: ColorScheme(...) does not set {", ".join(x for x in SCHEME_ROLES if x + ":" not in t)} (unset roles fall back to framework defaults)'
+                   for f in sorted(Path(src_dir).rglob('*.dart')) if 'ColorScheme(' in (t := f.read_text(encoding='utf-8', errors='replace')) and any(x + ':' not in t for x in SCHEME_ROLES)]
+        check('G6-tokens-in-code', [f'{t} ({m}) {v[m]} is not defined in the Dart theme (a seed colour alone does not implement the tokens)' for t, v in tok.items() for m in ('light', 'dark') if v[m] not in have] + partial)
     else: nc['G6-tokens-in-code'] = 'no resource or Dart source directory given'
     # G7 screens take colours only from the theme: no colour literal outside the theme/token file(s)
     if src_dir:

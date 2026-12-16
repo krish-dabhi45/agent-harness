@@ -245,6 +245,11 @@ def test_design_gate_through_the_cli_refuses_unproven_prototypes_and_operator_by
     assert 'proto/screens/SCR-01.png: not a device_capture of this run' in o['stop_reason'] and 'still not ready after a repair request' in o['stop_reason']
     r = cli('--resume', rid, '--design', 'approve', '--note', 'ok'); assert r.returncode != 0 and 'no prototype is awaiting a design decision' in r.stderr + r.stdout
     assert not (ws/'x.txt').exists() and row()[2]['gate']['decisions'] == []
+    # Live: --context-target, --max-output and --reasoning-effort given on resume were dropped without a word. A fixed value
+    # that differs is refused with the run's value; the working-context target may change (pruning only).
+    r = cli('--resume', rid, '--message', 'go on', '--max-turns', '11'); assert r.returncode != 0 and '--max-turns (run has 10)' in r.stderr, r.stderr
+    cli('--resume', rid, '--message', 'go on', '--context-target', '4096')
+    assert json.loads(sqlite3.connect(next(state.glob('*[0-9a-f].sqlite3'))).execute('SELECT data FROM runs').fetchone()[0])['context']['target'] == 4096
 
 def test_message_continues_a_finished_or_blocked_run_from_the_cli():
     """ADR-0017 live: a run blocked on a disconnected phone could not be continued from the CLI (`--resume` serves only

@@ -95,6 +95,17 @@ def test_assistant_reasoning_field_is_added_only_when_configured(monkeypatch):
     run(case(None)); run(case('reasoning'))
     assert 'reasoning' not in sent[0][2] and sent[1][2]['reasoning']=='' and 'reasoning' not in sent[1][1] and 'reasoning' not in hist[1]
 
+def test_a_cut_off_tool_call_is_sent_with_valid_arguments():
+    """Live NVIDIA: a reply cut at the output limit left '{"argv": ' as tool-call arguments; every later request got HTTP 400."""
+    sent=[]
+    def handler(req): sent.append(json.loads(req.content)['messages']); return httpx.Response(200,text=sse(chunk({'content':'x'}),chunk({},'stop')),headers={'content-type':'text/event-stream'})
+    hist=[{'role':'user','content':'hi'},{'role':'assistant','content':None,'tool_calls':[{'id':'a','type':'function','function':{'name':'run_command','arguments':'{"argv": '}}]},
+          {'role':'tool','tool_call_id':'a','content':'Not executed'}]
+    async def case():
+        p=OpenAIChatProvider('m',openai_client(handler)); await p.turn(hist,[],lambda *a:None); await p.close()
+    run(case())
+    assert sent[0][2]['tool_calls'][0]['function']['arguments']=='{}' and hist[1]['tool_calls'][0]['function']['arguments']=='{"argv": ', 'the journal keeps what the model sent'
+
 def test_kernel_does_not_execute_truncated_chat_tool_call(tmp_path):
     body=sse(chunk({'tool_calls':[{'index':0,'id':'a','type':'function','function':{'name':'write_file','arguments':'{"path":"a.txt","content":"x","expected_sha256":"absent"}'}}]}),chunk({},'length'))
     async def case():

@@ -2534,3 +2534,29 @@ instead of "execution aborted"), round 2 `qwen/qwen4-35b-a3b` on a second phone 
   while arm B's were accepted on the phone. **No causal claim about rendered quality is made**, and no rubric score exists.
 - Fixed from live evidence: `screen_checks` ignored a 1 dp scrolled row sliver and a modal scrim (false positives);
   `skill_load` states a package's scripts directory (UI/UX Pro Max was searched 0 times in every run).
+
+#### 6. Request economy and evidence flow (from the live Qwen run audit, 2026-12-16)
+
+Baseline: run `a0fd3e86` (qwen/qwen4-35b-a3b, xhigh): 732 requests, 107.7M input tokens (87% cached), 156k output, blocked
+at 8 of 25 prototype captures. 395 requests were screen navigation, 73 `sleep`, 58 `REPEATED`, 40 stale taps; 41.9M tokens
+went to two screenshot passes the gate rejected; each request carried ~150-200k tokens of history (operator target 200k).
+
+| Defect (evidence) | Correction | Test |
+|---|---|---|
+| A tap/back/type needed a second request to see its result; 73 sleeps waited for the UI | the action returns the screen it led to after a settle; `sleep` refused where device tools are granted | `test_an_action_returns_the_screen…`, `test_sleep_is_refused…` |
+| 40 stale taps returned nothing to act on | the refusal carries the current screen | same |
+| ~10 requests per capture (tapping to each state) | `device_launch(route=)` (Flutter initial route); build skill: one route per state, 2 calls per capture | `test_launch_route_and_the_installed_build…` |
+| After a restart every capture had no build (`installed_sha` in memory only) | capture reads the installed APK's SHA-256 from the device (verified live: `c6c4789fc9fb`) | same |
+| Mixed builds found only at submission; gate messages named no files, so all 25 captures were deleted (14 valid) | capture result lists other-build files in its folder; gate problems name the exact files | `test_a_capture_names…`, `test_the_gate_names…` |
+| A failed `device_audit` left 53 states in SQLite; the PRD called observed plans UNKNOWN; 5+ resumes | failure exports EVIDENCE.md, reference PRDs and state screenshots (`audit/<pkg>/screens/<sha12>.png`); a second failure of one audit says stop | `test_a_resume_without_budgets…` (extended) |
+| Recorded screens dropped from the PRD unnoticed | `check_pair`: every recorded `S-nn` is cited or EXCLUDEd with a citation | `test_every_recorded_screen…` |
+| `--max-output 32768` never applied (min with the adapter's 8192) | the run's limit replaces the adapter default | `test_the_output_limit…` |
+| Context/output flags on resume dropped silently | a differing fixed value is refused with the run's value; `--context-target` may change on resume | `test_design_gate_through_the_cli…` (extended) |
+| Skill text pruned to a placeholder | `skill_load`/`skill_read` results are never pruned; old device screens are pruned first | `test_skill_guidance_is_never_pruned…` |
+| A stream ended by an error (bare `APIError`) failed a segment | retried as a server error; image refusals stay permanent | `test_a_stream_ended_by_an_error…` |
+
+Skills: android-app-build 3.1.0 (routes, freeze-then-capture, reference screenshots, review own captures, no screen re-read
+or sleep), app-design-review 3.1.0 (`read_image` captures; announce-only controls are major). Both need operator re-approval.
+Not done: stage-scoped fresh context (the operator target and pruning order cover it until measured, §12); separate adb
+servers per run (concurrent runs shared one, unproven as a cause); an independent-review record (§3); `docs/evidence/` is
+still gitignored. Savings are not measured yet: the next live run must report requests and input tokens per capture.

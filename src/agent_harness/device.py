@@ -28,6 +28,7 @@ def host_maestro_clients():
             if 'maestro' in cmd: out.append(int(p.name))
     return out
 TEXT_OK = re.compile(r'^[A-Za-z0-9 ._@-]{1,64}$')  # adb `input text` goes through the device shell: no metacharacters
+ROUTE_OK = re.compile(r'/[A-Za-z0-9_./-]{0,63}')  # same reason: a launch route reaches the device shell
 PACKAGE = re.compile(r'[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+')
 KEYS = {'back': 'KEYCODE_BACK', 'enter': 'KEYCODE_ENTER'}
 # In-app ad units (native ads in lists): marked by ad-SDK resource ids or ad labels. An element that is one, or contains one
@@ -341,8 +342,9 @@ class AndroidDevice:
                 try: h, err = await self._inspect()
                 except TimeoutError: h, err = None, 'inspect_screen timed out after restart'
             if h is None: raise DeviceError('UNAVAILABLE', f'screen read failed: {(err or "")[:300]}')
-            # one round trip: the stale-target check (boot id) and the foreground window
-            q = 'cat /proc/sys/kernel/random/boot_id; dumpsys window | grep -m1 mCurrentFocus'
+            # one round trip: the stale-target check (boot id) and the foreground window. `displays` only: plain `dumpsys window`
+            # starts with the LAST ANR snapshot (live CPH2471: an old ANR of another app reported it as the foreground for hours)
+            q = 'cat /proc/sys/kernel/random/boot_id; dumpsys window displays | grep -m1 mCurrentFocus'
             try: out = await self._sh(q, check=False)
             except DeviceError as e:  # read-only: one retry (a busy emulator can stall one adb call); actions are never retried
                 if e.code != 'TIMEOUT': raise
@@ -478,15 +480,26 @@ class AndroidDevice:
                 return True
         raise DeviceError('UNAVAILABLE', f'device {self.serial} disconnected and did not come back within {RECONNECT_WAIT if wait is None else wait}s: check its USB cable and mode')
 
-    async def launch(self, restart=False):
-        """Start the authorized app's launcher activity (force-stopping it first when restart)."""
+    async def installed_build(self):
+        """SHA-256 of the installed APK as the device holds it (an `adb install` of one APK stores the same bytes as base.apk),
+        or None for split or unreadable installs. Identifies the build after a harness restart, when no install ran yet."""
+        out = await self._sh(f'pm path {self.package}', check=False)
+        paths = [x.split(':', 1)[1].strip() for x in out.splitlines() if x.startswith('package:')]
+        if len(paths) != 1 or not re.fullmatch(r'[\w./=~+-]+', paths[0]): return None
+        h = (await self._sh(f'sha256sum {paths[0]}', check=False)).split()
+        return h[0] if h and re.fullmatch(r'[0-9a-f]{64}', h[0]) else None
+
+    async def launch(self, restart=False, route=None):
+        """Start the authorized app's launcher activity (force-stopping it first when restart). route: the Flutter initial
+        route (intent extra "route", read by FlutterActivity), so a prototype opens directly on one screen state."""
         act = (await self._sh(f'cmd package resolve-activity --brief -c android.intent.category.LAUNCHER {self.package}')).strip().splitlines()[-1]
         if not act.startswith(self.package + '/'): raise DeviceError('NOT_FOUND', f'{self.package} has no launcher activity')
-        if restart: await self._sh(f'am force-stop {self.package}')
+        if route is not None and not ROUTE_OK.fullmatch(route): raise DeviceError('INVALID_ARGUMENT', f'route {route!r}: "/" then letters, digits, _ . / - (at most 64)')
+        if restart or route is not None: await self._sh(f'am force-stop {self.package}')  # an initial route applies only to a new activity
         # A sleeping or swipe-locked screen hides the app (found live, ADR-0015). Wake it and dismiss a non-secure lock and
         # the notification shade; a PIN/pattern lock is never bypassed (its prompt stays and the app is reported not in front).
         await self._sh('input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; cmd statusbar collapse', check=False)
-        await self._sh(f'am start -W -n {act}', timeout=60); self.stats['actions'] += 1; self.last = None
+        await self._sh(f'am start -W -n {act}' + (f' --es route {route}' if route else ''), timeout=60); self.stats['actions'] += 1; self.last = None
 
     async def close(self):
         try:

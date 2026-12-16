@@ -218,6 +218,8 @@ class Prd:
                 tone = design.tone(png) if png else None; lay = design.layout(comps, d)  # tone None: screenshot unreadable
                 did = self._add('D', s, {'screen': sc, 'state': s, 'screenshot': self.states[s]['screenshot'], 'display': d, 'unit': unit, 'tone': tone, 'layout': lay, 'components': comps})
                 A.append(f'### {sid[sc]} · {sc} — {did} (state {s})')
+                if (sh := self.states[s]['screenshot']):  # the wireframe's own picture, beside this file (tools.device_audit exports both)
+                    n = int(did[1:]); A.append(f'- screenshot: screens/{sh[:12]}.png; number {n} on screens/SHEET-{(n - 1) // SHEET_SIZE + 1}.png [observed: {did}]')
                 if tone: A.append(f'- canvas {lay["width_dp"]}×{lay["height_dp"]} {unit}; {tone["mode"]} theme; colour families by share of pixels: ' + ', '.join(f'{f} {p} %' for f, p in tone['families']) + f' [observed: {did}]')
                 if lay['side_margin_dp'] is not None: A.append(f'- side margin {lay["side_margin_dp"]} {unit}' + (f'; vertical gaps between blocks {", ".join(map(str, lay["gaps_dp"]))} {unit}' if lay['gaps_dp'] else '') + f' [observed: {did}]')
                 i = 0
@@ -522,6 +524,7 @@ def generate(db, audit_id, name=None, research=(), artifacts=None):
 #                                ## Navigation graph:     - SCR-01 -> SCR-02 · <trigger>
 #                                ## Requirement mapping:  | R-01 | SCR-01/empty, BG-01 |
 # Screen and component counts are free: functional parity is required for the selected requirements, structural parity is not.
+SHEET_SIZE = 24  # screen designs per contact sheet image (tools.device_audit)
 DECISIONS = ('RETAIN', 'MERGE', 'ENHANCE', 'REPLACE_UX', 'PROPOSE', 'UNKNOWN', 'EXCLUDE')
 REQ = re.compile(r'^\s*-\s+(R-\d{2,})\s+·\s+(.+?)\s+·\s+(mandatory|optional)\s+·\s+([A-Z_]+)\s*(.*)$')
 SCREEN = re.compile(r'^\s*-\s+(SCR-\d{2,})\s+·\s+([^·]+?)(?:\s+·\s+states:\s*(.+))?\s*$')
@@ -538,7 +541,7 @@ def check_pair(prd1_md, prd2_md, evidence_ids=None, mandatory_in_all=False):
     for name, have in (('PRD-1', a), ('PRD-2', b)):
         for s in (('Requirements', 'Acceptance criteria') if name == 'PRD-1' else ('Screen inventory', 'Navigation graph', 'Requirement mapping')):
             if not any(x.strip() for x in have.get(s, ())): bad.append(f'{name}: section "## {s}" missing or empty')
-    reqs = {}
+    reqs, cited = {}, set()
     for line in a.get('Requirements', ()):
         if not line.strip().startswith('-'): continue
         m = REQ.match(line)
@@ -548,6 +551,7 @@ def check_pair(prd1_md, prd2_md, evidence_ids=None, mandatory_in_all=False):
         if dec not in DECISIONS: bad.append(f'{rid}: decision {dec} is not one of {", ".join(DECISIONS)}')
         ev = re.search(r'\[evidence:\s*([^\]]+)\]', rest); why = re.search(r'\[rationale:\s*([^\]]*\S[^\]]*)\]', rest)
         if not ev and not why: bad.append(f'{rid}: {dec} cites neither evidence nor a product rationale')
+        if ev: cited |= {x.strip() for x in ev.group(1).split(',')}
         if ev and evidence_ids is not None:
             for ref in (x.strip() for x in ev.group(1).split(',')):
                 if ref in evidence_ids: continue
@@ -558,6 +562,11 @@ def check_pair(prd1_md, prd2_md, evidence_ids=None, mandatory_in_all=False):
             bad.append(f'{rid}: mandatory, but cites no evidence from {", ".join(gap)} (mandatory = observed in every reference app; otherwise optional)')
         if need == 'mandatory' and dec in ('UNKNOWN', 'EXCLUDE'): bad.append(f'{rid}: an {dec} requirement cannot be mandatory (verify it, or exclude it with the operator)')
         reqs[rid] = (need, dec)
+    # Live: an app's reading plans (12 recorded states) were dropped from the PRD unnoticed. Every recorded screen is either
+    # built from or explicitly left out; silence about it is not a decision.
+    if evidence_ids is not None and reqs:
+        bad += [f'{i}: a screen the audit recorded is cited by no requirement (cite it, or leave it out with an EXCLUDE requirement that cites it and gives the rationale)'
+                for i in sorted(evidence_ids) if re.fullmatch(r'(?:[\w-]+:)?S\d{2,}', i) and i not in cited]
     crit = {m.group(1) for line in a.get('Acceptance criteria', ()) if (m := re.match(r'^\s*-\s+(R-\d{2,}):\s*\S', line))}
     bad += [f'{r}: mandatory without an acceptance criterion' for r, (n, _) in reqs.items() if n == 'mandatory' and r not in crit]
     screens = {}

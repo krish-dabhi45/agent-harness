@@ -172,7 +172,7 @@ class Service:
             # Operator overrides for endpoints that publish no limits (e.g. OpenAI /v1/models, Ollama).
             for k in ('context_window','max_output','context_target'):
                 if k in msg and (type(msg[k]) is not int or not 1024<=msg[k]<=100_000_000): raise ValueError(f'{k} must be an integer in [1024, 100000000]')
-                if k in msg and op!='start': raise ValueError('resume uses the saved context limits')
+                if k in msg and op!='start' and k!='context_target': raise ValueError('resume uses the saved context limits')
             # Endpoint-documented request limits the model list does not publish (operator settings, saved with the run).
             if 'max_images' in msg and (type(msg['max_images']) is not int or not 0<=msg['max_images']<=100): raise ValueError('max_images must be an integer in [0, 100]')
             if 'reasoning_effort' in msg and not (isinstance(msg['reasoning_effort'],str) and re.fullmatch(r'[a-z]{1,16}',msg['reasoning_effort'])): raise ValueError('reasoning_effort must be 1-16 lowercase letters')
@@ -228,6 +228,11 @@ class Service:
                     # The policy fingerprint (v0.3+) supersedes the v0.2 write/web flags.
                     if data['policy']!=tools.policy() if 'policy' in data else data.get('ide_write') is not allow_write or data.get('ide_web') is not web: raise ValueError('resume must preserve tool permissions')
                     if (data['provider'],data['model'],data['root'],data['executor'],data['image'])!=(provider,model,str(self.root),mode,image): raise ValueError('resume configuration mismatch')
+                    saved={**(data.get('budgets') or {}),**{('context_window' if k=='window' else k):v for k,v in (data.get('context') or {}).items()}}
+                    if (diff:=sorted(k for k,v in (msg.get('fixed') or {}).items() if saved.get(k)!=v)):
+                        raise ValueError('fixed when the run started, not changed on resume: '+', '.join(f'--{k.replace("_","-")} (run has {saved.get(k)})' for k in diff))
+                    if 'context_target' in msg and data.get('context'):  # pruning only: no effect on results, lowers what each request carries
+                        data['context']['target']=msg['context_target']; self.state.save(rid,status,data)
                     # Q07: an operator decision is accepted only for a run stopped on approval, and only through resume.
                     if op=='resume' and (data.get('pending_approval') is not None)!=(msg.get('approval') is not None):
                         raise ValueError('run awaits operator approval: resume with approval "approve" or "deny"' if data.get('pending_approval') else 'run is not awaiting approval')

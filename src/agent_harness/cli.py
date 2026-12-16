@@ -94,6 +94,10 @@ def message(a):
     if a.pause_after_turns is not None: msg['pause_after_turns']=a.pause_after_turns
     if a.approval and not a.resume: raise ValueError('--approve/--deny are decisions for --resume RUN_ID')
     if a.approval: msg['approval']=a.approval
+    if a.resume or a.recover:  # these were dropped silently on resume: the Service now refuses a value that differs from the run's
+        fixed={k:getattr(a,k) for k in ('max_turns','max_calls','max_seconds','max_tokens','context_window','max_output','max_images','reasoning_effort') if getattr(a,k) is not None}
+        if fixed: msg['fixed']=fixed
+        if a.context_target is not None: msg['context_target']=a.context_target  # may change: pruning only (cost control)
     if a.design:
         if not a.resume: raise ValueError('--design is a decision for --resume RUN_ID')
         return {'op':'continue','run_id':a.resume,'design_decision':{'decision':a.design,'note':a.note},**msg}

@@ -65,6 +65,8 @@ def brief(bind):
             'the real screens, components and navigation in the target framework, every screen reachable by tapping, realistic fixture data '
             'instead of real persistence or logic, each prototype-only behaviour marked "PROTOTYPE:" in code. Build it, install it with device_install, then capture '
             'every PRD-2 screen state with device_capture as <screenshots>/SCR-nn-<state>.png (SCR-nn.png for default). Required files: ' + ', '.join(f'{r}: {p}' for r, p in bind.items()) + '. '
+            'Before DESIGN.md: DIRECTIONS.md and directions/<direction>-SCR-nn.png device captures of at least two visibly different directions. Every capture comes back as an image: look at it. '
+            'Review every capture in REVIEW.md (beside DESIGN.md). Steps that need an approved skill are refused until it is loaded (see skill_load). '
             'Then finish your reply. The harness recomputes readiness before the operator sees anything: a valid PRD pair, a passing design contract '
             '(agent_harness.design on DESIGN.md and the source), one device capture per screen state from the installed build (files you wrote yourself do not count), '
             'and its own layout checks. It then freezes these files and waits for the operator to approve, reject or revise. You cannot approve it.\n'
@@ -92,6 +94,25 @@ def design_changed(o, root):
 def _captures(evidence, package=None):
     """{sha256: capture provenance} of successful device_capture actions journaled by the harness (never the model's files)."""
     return {c['sha256']: c for c in evidence or () if c.get('kind') == 'device_capture' and c.get('sha256') and (package is None or c.get('package') == package)}
+
+STAGE_A_DRIFT = 0.15  # shortcut: share of moved grid cells that makes two renders of one screen visibly different; drift sees palette as well as composition
+
+def stage_a(root, bind, evidence):
+    """Creative direction before the design contract (android-app-build §2): DIRECTIONS.md beside DESIGN.md and, in directions/,
+    at least one screen rendered on the device in two directions that look different. Problems, or [] when it holds."""
+    from . import design as D
+    from .verify import digest
+    base = (Path(root)/bind['design']).parent; caps = _captures(evidence); problems = []
+    rel = lambda p: (p.relative_to(root)).as_posix()
+    if not (base/'DIRECTIONS.md').is_file(): problems.append(f'write {rel(base/"DIRECTIONS.md")} (2-3 directions that differ in composition, hierarchy or primary interaction)')
+    shots = [f for f in sorted((base/'directions').glob('*.png')) if digest(f) in caps] if (base/'directions').is_dir() else []
+    by = {}
+    for f in shots:
+        if (m := re.search(r'SCR-\d{2,}', f.name)): by.setdefault(m.group(0), []).append(f.read_bytes())
+    if not any(D.drift(a, b) >= STAGE_A_DRIFT for v in by.values() for i, a in enumerate(v) for b in v[i+1:]):
+        problems.append(f'render Home (and the most content-heavy screen) in each direction, install, and device_capture them as {rel(base/"directions")}/<direction>-SCR-nn.png: '
+                        f'no screen has two captured directions that differ visibly ({len(shots)} device capture(s) there now)')
+    return problems
 
 def readiness(bind, root, evidence):
     """ADR-0018 §3: whether a prototype is ready for the operator, recomputed from the files and the harness journal.
@@ -125,11 +146,26 @@ def readiness(bind, root, evidence):
         used.append((f, c))
         if c.get('findings') is None: problems.append(f'{f.relative_to(root).as_posix()}: captured without measured density, so no objective layout results')
     # build identity: every screen comes from the build installed in this run, and that build is the bound prototype
+    # Each problem names its files: live, a message without them made the model delete and retake all 25 captures, 14 of them valid
     builds = {c.get('build') for _, c in used}
-    if None in builds: problems.append('some screens were captured before any device_install in this run: they are not linked to a build')
+    unlinked = [f.name for f, c in used if c.get('build') is None]
+    if unlinked: problems.append(f'captured with no installed build recorded (retake only these after device_install): {", ".join(unlinked)}')
     proto = root/bind['prototype']
     if proto.is_file() and proto.suffix == '.apk' and builds - {None} and builds - {None} != {digest(proto)}:
-        problems.append(f'screens come from build(s) {", ".join(sorted(b[:12] for b in builds - {None}))}, but the bound prototype {bind["prototype"]} is {digest(proto)[:12]}: rebuild, install and recapture')
+        other = [f.name for f, c in used if c.get('build') not in (None, digest(proto))]
+        problems.append(f'screens come from build(s) {", ".join(sorted(b[:12] for b in builds - {None}))}, but the bound prototype {bind["prototype"]} is {digest(proto)[:12]}: '
+                        f'install it and retake only these: {", ".join(other)}')
+    problems += [f'creative direction: {p}' for p in stage_a(root, bind, evidence)]
+    # design quality the harness can measure (live: every screen one ink on one ground; a title copied from the reference)
+    copied = sorted({f'{f.name} "{x["element"]}"' for f, c in used for x in c.get('findings') or () if x['check'] == 'copied-text'})
+    if copied: problems.append('wording copied from a reference app (write our own words, recapture only these): ' + ', '.join(copied))
+    mono = [f.name for f, c in used if (c.get('look') or {}).get('coloured', 1) < D.MONOCHROME]
+    if used and len(mono) * 3 >= len(used) * 2:
+        problems.append(f'{len(mono)} of {len(used)} screens are monochrome (under {D.MONOCHROME:.0%} coloured): give colour roles a visible place (category, state, hero), then recapture: {", ".join(mono)}')
+    # the builder's own review of the captures it saw (app-design-review §5): one line per capture file
+    review = (root/bind['design']).parent/'REVIEW.md'; rtext = review.read_text(encoding='utf-8', errors='replace') if review.is_file() else ''
+    unreviewed = [f.name for f, _ in used if f.name not in rtext]
+    if unreviewed: problems.append(f'{review.relative_to(root).as_posix()}: no review line for {", ".join(unreviewed)} (app-design-review §5: one finding line per capture, or "pass" with what you checked)')
     findings = [{'screen': f.name, **x} for f, c in used for x in c.get('findings') or ()]
     env = next((c['env'] for _, c in used if c.get('env')), None)
     report = {'prd': {k: pair[k] for k in ('requirements', 'mandatory', 'screens', 'states')}, 'design_contract': con['classification'],
