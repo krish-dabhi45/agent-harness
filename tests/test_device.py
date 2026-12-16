@@ -713,6 +713,10 @@ def test_screen_checks_use_the_measured_density_and_system_bars():
     assert f == {('touch-target', 'app:id/x'), ('label', 'app:id/x'), ('insets', 'app:id/x'), ('insets', 'Clock-overlapping title'), ('clipping', 'Too wide')}, f
     assert not [x for x in D.screen_checks(els, {**env, 'density_dpi': 160}) if x['check'] == 'touch-target'], 'the same 70 px is 70 dp at 160 dpi'
     assert D.screen_checks(els, None) is None, 'no measured density: no result, never a guess'
+    # ADR-0018 live false positives: a row scrolled to a 1 dp sliver, and a modal scrim over the whole top of the screen
+    xi = {**env, 'width_px': 1080, 'height_px': 2400, 'density_dpi': 440, 'bars_px': {'status': [0, 0, 1080, 93], 'navigation': [0, 2270, 1080, 2400]}}
+    live = [el('View', (40, 2268, 1033, 2271), 'Malachi 1/4', flags=['clickable']), el('View', (0, 0, 1080, 1400), label='Scrim', flags=['clickable'])]
+    assert D.screen_checks(live, xi) == [], D.screen_checks(live, xi)
 
 def test_scrolling_content_and_changing_labels_do_not_create_new_states():
     feed = el('RecyclerView', (0, 0, 720, 1384), rid='rv', flags=['scroll'])

@@ -2520,3 +2520,17 @@ lifecycle boundaries from Claude Code/Codex (§10), live interruption/recovery t
 the competitive evaluation (§16). An intermittent `PytestUnhandledThreadExceptionWarning` (3 of 6 full runs) came from a
 pre-existing race in `web.py` (the browser reader thread notified a closed event loop); it is now ignored there, which clean
 runs cannot prove.
+
+#### 5. Live A/B (2026-12-15/16)
+
+All runs executed by `agent_harness.cli`; details and numbers in `adr0018.json#live-ab.txt`. Mistral Large 4 was withdrawn
+from the endpoint; round 1 used `nvidia/nemotron-3-ultra-550b-a55b` (no image input; the harness now names that 400
+instead of "execution aborted"), round 2 `qwen/qwen4-35b-a3b` on a second phone (Xiaomi M2101K7AI, 440 dpi).
+
+- The **old gate submitted an empty screenshots folder twice** (Qwen arm A, digest `tree:e3b0c442…`).
+- The **new gate refused** Qwen arm B twice: a missing `SCR-04/font_sheet_open` capture and captures from builds older
+  than the bound APK. Arm B's DESIGN.md passed all nine contract checks; arm A's failed four.
+- Arm B rendered Home and Reader (serif verse hero, serif reader); arm A never rendered because MIUI refused its installs
+  while arm B's were accepted on the phone. **No causal claim about rendered quality is made**, and no rubric score exists.
+- Fixed from live evidence: `screen_checks` ignored a 1 dp scrolled row sliver and a modal scrim (false positives);
+  `skill_load` states a package's scripts directory (UI/UX Pro Max was searched 0 times in every run).

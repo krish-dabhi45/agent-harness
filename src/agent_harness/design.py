@@ -146,11 +146,14 @@ def screen_checks(elements, env, min_dp=48):
     def add(check, sev, e, detail): out.append({'check': check, 'severity': sev, 'element': (label(e) or e.get('rid') or e['cls'])[:60], 'detail': detail})
     for e in elements:
         l, t, r, b = e['bounds']; w, h = round((r - l) * k), round((b - t) * k)
+        # ADR-0018 live (440 dpi Xiaomi): a list row scrolled almost out of its viewport is a sliver, not a control
+        if min(w, h) < 8: continue
         if 'clickable' in e['flags']:
             if min(w, h) < min_dp: add('touch-target', 'major', e, f'{w}x{h} dp, needs {min_dp}x{min_dp}')
             if not label(e) and not any(label(c) for c in elements if inside(c, e)): add('label', 'major', e, 'tappable element with no text or accessibility label')
             if 'covered' in e['flags']: add('overlap', 'major', e, f'covered by {e.get("covered_by")!s:.40}')
-        if (label(e) or 'clickable' in e['flags']) and (r - l) * (b - t) < 0.5 * W * (env.get('height_px') or 10**9):
+        backdrop = t <= 0 and r - l >= 0.98 * W  # a modal scrim drawn from the top edge covers the bars by design
+        if (label(e) or 'clickable' in e['flags']) and not backdrop and (r - l) * (b - t) < 0.5 * W * (env.get('height_px') or 10**9):
             for bl, bt, br, bb in bars:
                 if l < br and r > bl and t < bb and b > bt: add('insets', 'major', e, 'drawn under a system bar')
         if r > W + 1: add('clipping', 'minor', e, f'extends {round((r - W) * k)} dp past the screen edge')

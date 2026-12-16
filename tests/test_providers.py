@@ -83,6 +83,18 @@ def test_a_reply_cut_off_while_reasoning_leaves_no_empty_assistant_message(tmp_p
         finally: await t.close(); s.close(); await p.close()
     run(case())
 
+def test_assistant_reasoning_field_is_added_only_when_configured(monkeypatch):
+    """IFM answers HTTP 422 to a second message unless every assistant message carries a reasoning field."""
+    sent=[]
+    def handler(req): sent.append(json.loads(req.content)['messages']); return httpx.Response(200,text=sse(chunk({'content':'x'}),chunk({},'stop')),headers={'content-type':'text/event-stream'})
+    hist=[{'role':'user','content':'hi'},{'role':'assistant','content':'Hi!'},{'role':'user','content':'hello'}]
+    async def case(field):
+        monkeypatch.delenv('AGENT_HARNESS_ASSISTANT_REASONING_FIELD',raising=False)
+        if field: monkeypatch.setenv('AGENT_HARNESS_ASSISTANT_REASONING_FIELD',field)
+        p=OpenAIChatProvider('m',openai_client(handler)); await p.turn(hist,[],lambda *a:None); await p.close()
+    run(case(None)); run(case('reasoning'))
+    assert 'reasoning' not in sent[0][2] and sent[1][2]['reasoning']=='' and 'reasoning' not in sent[1][1] and 'reasoning' not in hist[1]
+
 def test_kernel_does_not_execute_truncated_chat_tool_call(tmp_path):
     body=sse(chunk({'tool_calls':[{'index':0,'id':'a','type':'function','function':{'name':'write_file','arguments':'{"path":"a.txt","content":"x","expected_sha256":"absent"}'}}]}),chunk({},'length'))
     async def case():

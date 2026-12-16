@@ -331,7 +331,10 @@ class OpenAIChatProvider:
         if self.reasoning_effort: kw['reasoning_effort'] = self.reasoning_effort
         # Streamed reasoning (delta.reasoning_content on servers that send it) is not kept: request messages have no such field.
         t0 = time.perf_counter()
-        raw = await self.client.chat.completions.with_raw_response.create(model=self.model, messages=[{'role':'system','content':SYSTEM}, *history],
+        # Some servers (IFM) refuse an assistant message without a reasoning field (HTTP 422); AGENT_HARNESS_ASSISTANT_REASONING_FIELD names it, sent empty.
+        rf = os.environ.get('AGENT_HARNESS_ASSISTANT_REASONING_FIELD')
+        msgs = [{**h, rf: ''} if rf and h.get('role') == 'assistant' and rf not in h else h for h in history]
+        raw = await self.client.chat.completions.with_raw_response.create(model=self.model, messages=[{'role':'system','content':SYSTEM}, *msgs],
             stream=True, stream_options={'include_usage':True}, max_tokens=self.max_output, timeout=httpx.Timeout(TIMEOUT, read=max(TIMEOUT, self.max_output/BUFFERED_TOKENS_PER_S)), **kw)
         rid = next((raw.headers.get(h) for h in ('x-request-id', 'nvcf-reqid', 'request-id') if raw.headers.get(h)), None)
         meta = {'status': raw.status_code, 'request_id': re.sub(r'[^A-Za-z0-9._-]', '', rid)[:80] if rid else None, 'retries': raw.retries_taken,

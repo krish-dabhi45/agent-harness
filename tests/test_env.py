@@ -827,6 +827,7 @@ def test_progressive_loading_scoped_resources_and_no_escalation(tmp_path):
         assert 'mobile-design: Design guidance for native mobile screens' in spec['description'] and 'x'*100 not in spec['description'], 'level 1: metadata only'
         r = await call('skill_load', name='mobile-design')
         assert r.ok and 'Guidance only' in r.text and 'unavailable): Bash(rm:*)' in r.text and 'more characters: skill_load offset=20000' in r.text
+        assert 'Scripts directory (runnable only through run_command and only if the operator granted this path):' in r.text and '/scripts' in r.text  # ADR-0018 live
         r2 = await call('skill_load', name='mobile-design', offset=20000); assert r2.ok and 'more characters' not in r2.text
         assert r.observation['kind'] == 'skill_load' and r.observation['digest'].startswith('tree:') and r2.observation['offset'] == 20000  # ADR-0018 §6: journaled revision
         r = await call('skill_read', name='mobile-design', path='references/checklist.md'); assert r.ok and '48 dp touch targets' in r.text

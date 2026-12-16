@@ -3,7 +3,7 @@ name: android-app-build
 description: Build an original native mobile app (Android first; Flutter or native) from PRD-1 (functional) and PRD-2 (UX) - creative direction with rendered alternatives, a validated design contract with visual language and assets, an interactive prototype that stops for the operator's design decision, then production on the approved UI, with device evidence for every claim. Load at the start of any app-building task.
 license: MIT (see ../LICENSE; rules adapted from app-factory by Krish Dabhi, MIT)
 metadata:
-  version: 3.0.0
+  version: 3.0.1
 ---
 
 # Building an app from two PRDs
@@ -29,7 +29,7 @@ Functional parity is mandatory for the selected requirements; the references' sc
 
 ## 2. Stage A: creative direction (DIRECTIONS.md). Exit: alternatives rendered and compared, one recommended
 
-1. Load `frontend-design` (direction and originality) and search `ui-ux-pro-max` for this product: `python3 <package>/scripts/search.py "<product type and mood>" --domain style|color|typography --max-results 3`, and `--stack flutter` (or `jetpack-compose`). Drop results whose platform is Web or that are landing-page patterns, and say so. List each query and the result ids you adopted or rejected, and why. If the package is not readable in the sandbox, write that the search was blocked; never claim results you did not get.
+1. Load `frontend-design` (direction and originality) and `ui-ux-pro-max` (its header names its scripts directory), then search it for this product: `python3 <scripts directory>/search.py "<product type and mood>" --domain style|color|typography --max-results 3`, and `--stack flutter` (or `jetpack-compose`). Drop results whose platform is Web or that are landing-page patterns, and say so. List each query and the result ids you adopted or rejected, and why. If the package is not readable in the sandbox, write that the search was blocked; never claim results you did not get.
 2. Read the platform reference for the target: `skill_read android-app-build references/platform-android.md` (and `platform-ios.md` when iOS is a target), plus `impeccable-native-references` `references/android.md` / `ios.md`.
 3. Write 2-3 directions that differ in **composition, hierarchy or primary interaction** (not only palette). For each: personality, what the eye meets first on Home and on the most content-heavy screen, colour roles, type, iconography, imagery and why the product needs it (or why it does not).
 4. **Render them.** Build the Home screen and the most content-intensive screen of each direction in the target framework (a switch in a debug-only file is enough), install, and `device_capture` each as `directions/<dir>-SCR-nn.png`. A direction that exists only as prose is not an alternative.

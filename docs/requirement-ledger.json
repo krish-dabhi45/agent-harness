@@ -68,6 +68,10 @@
    {
     "at": "2026-12-15",
     "note": "Release 0.4.0 CI (run 49460817307) failed 12 tests on Windows only; fixes in ADR18-WINDOWS-CI, not yet run on CI"
+   },
+   {
+    "at": "2026-12-15",
+    "note": "CI run 49511037279 (branch adr-0018) green on all three OSes"
    }
   ]
  },
@@ -3106,7 +3110,7 @@
    "skills/app-audit/SKILL.md"
   ],
   "evidence_ids": [],
-  "observed": "android-app-build 3.0.0 (rendered alternatives, visual language, assets, validator schema, platform references, Flutter theme rules, verification captures), app-design-review 3.0.0 (measured findings, O9-O11, blocked visual scoring without image input, self-check vs independent review), app-audit 1.1.0 (evidence ids vs target ids). No effect measured.",
+  "observed": "android-app-build 3.0.0 (rendered alternatives, visual language, assets, validator schema, platform references, Flutter theme rules, verification captures), app-design-review 3.0.0 (measured findings, O9-O11, blocked visual scoring without image input, self-check vs independent review), app-audit 1.1.0 (evidence ids vs target ids). No effect measured. Live: arm B loaded frontend-design and 4 references, passed the contract; 0 UI/UX Pro Max searches in every run (no run was told the package path: skill_load now states the scripts directory, android-app-build 3.0.1).",
   "environment": "docs/evidence/adr0018.json#pytest-after.txt",
   "timestamp": "2026-12-15",
   "source_type": "edited",
@@ -3150,7 +3154,7 @@
   "requirement_id": "REQ-ARCH",
   "test_id": "ADR18-WINDOWS-CI",
   "expected": "the 12 Windows failures of run 49460817307 fixed",
-  "status": "IN_PROGRESS",
+  "status": "PASSED",
   "implementation_refs": [
    "src/agent_harness/ledger.py",
    "src/agent_harness/execution.py",
@@ -3158,28 +3162,31 @@
    "tests/fixtures/android/notes/build.sh"
   ],
   "evidence_ids": [
-   "docs/evidence/adr0018.json#windows-ci-failures.txt"
+   "docs/evidence/adr0018.json#windows-ci-failures.txt",
+   "docs/evidence/adr0018.json#ci-adr-0018.txt"
   ],
-  "observed": "Classified: 7 CRLF/encoding test fixtures, 1 file-mode test, 1 POSIX find test, 3 harness bugs (manifest paths, lease holder unreadable under msvcrt lock, aapt2.exe/d8.bat lookup with text-sorted versions). All fixed; Linux suite green; not run on Windows.",
+  "observed": "Classified: 7 CRLF/encoding test fixtures, 1 file-mode test, 1 POSIX find test, 3 harness bugs (manifest paths, lease holder unreadable under msvcrt lock, aapt2.exe/d8.bat lookup with text-sorted versions). All fixed; run 49511037279 green on Linux, macOS and Windows (3.12, 3.13); the first push still failed 4 tests on Windows (UTF-8 fixture IO, one path message, two CRLF fixtures), fixed in 4815afa.",
   "environment": "docs/evidence/adr0018.json#pytest-after.txt",
   "timestamp": "2026-12-15",
-  "source_type": "CI log + local Linux",
-  "blocker": "push of the edited tree to the private CI repository not authorized in this session",
-  "next_action": "push to krish-dabhi45/agent-harness and read the Windows jobs"
+  "source_type": "GitHub Actions matrix (Linux, macOS, Windows; Python 3.12, 3.13)",
+  "blocker": null,
+  "next_action": null
  },
  {
   "requirement_id": "REQ-BENCH",
   "test_id": "ADR18-VISUAL-AB",
   "expected": "matched live comparison of Home and a content-intensive screen: archived ADR-0017 skills vs refined skills, same model/framework/requirements/device",
-  "status": "NOT_STARTED",
+  "status": "IN_PROGRESS",
   "implementation_refs": [],
-  "evidence_ids": [],
-  "observed": "Baseline archived (regression-baseline-adr0017-ea78fc01). Not run.",
+  "evidence_ids": [
+   "docs/evidence/adr0018.json#live-ab.txt"
+  ],
+  "observed": "Two live rounds through agent_harness.cli. Gate: old harness submitted an empty screenshots folder twice; new harness refused missing and stale captures. Contract: arm A FAILED, arm B PASS. Arm B rendered Home/Reader at 440 dpi; arm A never rendered (installs refused on MIUI while arm B installs were accepted), so no causal rendered-quality comparison exists.",
   "environment": "docs/evidence/adr0018.json#pytest-after.txt",
   "timestamp": "2026-12-15",
-  "source_type": "none",
-  "blocker": "skill re-approval, an unlocked device, operator authorization of the live run",
-  "next_action": "run, then independent design scores"
+  "source_type": "LIVE_API (NVIDIA: nemotron-3-ultra, qwen4-35b-a3b) + physical devices CPH2471, M2101K7AI",
+  "blocker": "matched install conditions on the device; an independent human design review",
+  "next_action": "rerun both arms with MIUI USB install and USB debugging (Security settings) enabled, then human rubric scores"
  },
  {
   "requirement_id": "REQ-KERNEL",
