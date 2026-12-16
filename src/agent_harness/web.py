@@ -516,7 +516,8 @@ class Browser:
             while b'\0' in buf:
                 msg, buf = buf.split(b'\0', 1)
                 self.loop.call_soon_threadsafe(self._dispatch, json.loads(msg))
-        self.loop.call_soon_threadsafe(self._closed)
+        try: self.loop.call_soon_threadsafe(self._closed)
+        except RuntimeError: pass  # the loop already closed: nobody is left waiting for a reply
 
     def _closed(self):
         for f in self.pending.values():

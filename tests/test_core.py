@@ -1065,7 +1065,8 @@ def test_digest_covers_tree_changes(tmp_path):
     h = V.digest(d)
     (d/'sub'/'b.txt').write_text('2'); h2 = V.digest(d); assert h2 != h
     (d/'sub'/'b.txt').unlink(); assert V.digest(d) == h
-    (d/'sub'/'a.txt').chmod(0o600); assert V.digest(d) != h, 'a mode change counts'
+    (d/'sub'/'a.txt').chmod(0o444); assert V.digest(d) != h, 'a mode change counts'  # read-only: the one mode bit Windows keeps
+    (d/'sub'/'a.txt').chmod(0o644)
     assert V.digest(tmp_path/'none') == 'absent'
 
 def test_q08_bundled_and_nested_evidence_is_checked(tmp_path):
@@ -1084,7 +1085,7 @@ def test_q08_bundled_and_nested_evidence_is_checked(tmp_path):
 
 def test_q08_release_status_is_computed_from_evidence_not_ledger_text(tmp_path):
     from agent_harness.ledger import check
-    ev = tmp_path/'docs'/'evidence'/'x'; ev.mkdir(parents=True); (ev/'pytest.txt').write_text('5 passed\n')
+    ev = tmp_path/'docs'/'evidence'/'x'; ev.mkdir(parents=True); (ev/'pytest.txt').write_bytes(b'5 passed\n')
     (ev/'SHA256SUMS').write_text(f"{sha_verification(b'5 passed' + bytes([10]))}  pytest.txt\n")
     led = tmp_path/'docs'/'requirement-ledger.json'
     rows = [{'test_id': 'A', 'status': 'PASSED', 'evidence_ids': ['docs/evidence/x/pytest.txt']}, {'test_id': 'B', 'status': 'PASSED', 'evidence_ids': ['docs/evidence/x/gone.txt']},
@@ -1092,7 +1093,7 @@ def test_q08_release_status_is_computed_from_evidence_not_ledger_text(tmp_path):
     led.write_text(json.dumps(rows))
     r = check(tmp_path)
     assert r['computed_status'] == {'PASSED': 1, 'UNVERIFIED': 2} and r['release'].startswith('engineering preview')
-    (ev/'pytest.txt').write_text('5 passed (edited)\n')  # evidence edited after it was recorded
+    (ev/'pytest.txt').write_bytes(b'5 passed (edited)\n')  # evidence edited after it was recorded
     assert check(tmp_path)['altered'] == [('A', 'evidence differs from docs/evidence/x/SHA256SUMS: pytest.txt')]
 
 
@@ -1280,7 +1281,7 @@ def test_a_reread_after_a_real_change_runs_and_an_unchanged_reread_is_refused(tm
              Turn([Call('r3', 'read_file', {'path': 'a.txt'})]), Turn([Call('l1', 'list_files', {'path': '.'})]),
              Turn([Call('l2', 'list_files', {'path': '.'})]), Turn(text='done')]
     def tools(root): return Tools(root, Executor(root, 'disabled'), allow_write=True)
-    st, data, c = codes(tmp_path, turns, tools=tools, setup=lambda r: (r/'a.txt').write_text('a\n'))
+    st, data, c = codes(tmp_path, turns, tools=tools, setup=lambda r: (r/'a.txt').write_bytes(b'a\n'))
     assert st == 'unverified' and c['r2'] == 'REPEATED' and c['r3'] == '' and c['l2'] == 'REPEATED', c
     r3 = [h for h in data['history'] if h.get('tool') == 'r3'][0]['text']
     assert 'b' in r3 and 'REPEATED' not in r3
@@ -1497,40 +1498,113 @@ def test_a_working_context_target_compacts_long_before_the_window(tmp_path):
         assert seen == [int(24_000 * COMPACT_TARGET / COMPACT_AT)], 'only the target run compacts at ~45k tokens of a 262k window'
     finally: asyncio.run(t.close()); s.close()
 
+EXPENSE = Path(__file__).parent/'fixtures'/'expense'
+GATE = {'prd1': 'PRD-1.md', 'prd2': 'PRD-2.md', 'design': 'DESIGN.md', 'prototype': 'proto/app.apk', 'screenshots': 'proto/screens', 'source': 'app/lib', 'verification': 'prod/screens'}
+STATES = ('SCR-01-default', 'SCR-01-empty', 'SCR-02', 'SCR-02-invalid')
+
+def _png(rgb, w=40, h=80):
+    import struct, zlib
+    raw = b''.join(b'\x00' + bytes(rgb) * w for _ in range(h))
+    chunk = lambda k, d: struct.pack('>I', len(d)) + k + d + struct.pack('>I', zlib.crc32(k + d) & 0xffffffff)
+    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b'')
+
+def _capture(ws, rel, raw, build, findings=()):
+    """What Tools.device_capture writes and journals (provenance), without a device."""
+    import hashlib
+    (ws/rel).parent.mkdir(parents=True, exist_ok=True); (ws/rel).write_bytes(raw)
+    return {'kind': 'device_capture', 'path': rel, 'sha256': hashlib.sha256(raw).hexdigest(), 'package': 'com.example.spend', 'build': build,
+            'env': {'width_px': 40, 'height_px': 80, 'density_dpi': 320, 'bars_px': {}}, 'findings': list(findings)}
+
 def _gate_ws(tmp_path):
-    ws = tmp_path/'gate'; (ws/'proto'/'screens').mkdir(parents=True)
-    for f, c in (('PRD-1.md', 'F1'), ('PRD-2.md', 'S1'), ('proto/Main.java', 'class Main{}')): (ws/f).write_text(c)
+    """A complete expense-tracker prototype: PRD pair, design contract, Flutter theme, APK, and one capture per screen state."""
+    import hashlib
+    from agent_harness import design as D
+    ws = tmp_path/'gate'; (ws/'app'/'lib').mkdir(parents=True); (ws/'proto').mkdir()
+    for f in ('PRD-1.md', 'PRD-2.md'): (ws/f).write_text((EXPENSE/f).read_text(encoding='utf-8'), encoding='utf-8')
+    design = (EXPENSE/'DESIGN.md').read_text(encoding='utf-8').replace('{assets}', '- none: operator decided an expense ledger needs no imagery; category glyphs come from the platform icon set')
+    (ws/'DESIGN.md').write_text(design, encoding='utf-8')
+    (ws/'app'/'lib'/'theme.dart').write_text('\n'.join(f'final {t.replace("-", "_")} = [Color(0xFF{v["light"][1:]}), Color(0xFF{v["dark"][1:]})];' for t, v in D.tokens(design).items()))
+    (ws/'app'/'lib'/'main.dart').write_text('void main() {}  // PROTOTYPE: fixture expenses\n'); (ws/'proto'/'app.apk').write_bytes(b'PK apk v1')
+    build = hashlib.sha256(b'PK apk v1').hexdigest()
+    ev = [_capture(ws, f'proto/screens/{n}.png', _png((20 * i, 120, 200)), build, [{'check': 'touch-target', 'severity': 'major', 'element': 'Add', 'detail': '40x40 dp, needs 48x48'}] if i == 0 else ())
+          for i, n in enumerate(STATES)]
+    # creative direction rendered on the device, and the builder's review of every capture (android-app-build §2, §4)
+    ev += [_capture(ws, f'directions/{d}-SCR-01.png', _png(c), build) for d, c in (('calm', (240, 240, 230)), ('bold', (30, 90, 200)))]
+    (ws/'DIRECTIONS.md').write_text('calm: a ledger on paper; bold: category colour fields', encoding='utf-8')
+    (ws/'REVIEW.md').write_text('\n'.join(f'pass | {n}.png | hierarchy, labels, colour roles' for n in STATES), encoding='utf-8')
     data = {'root': str(ws), 'tokens_used': 0, 'mutations': 1, 'reason': 'model finished'}
-    o = O.create(data, 'x', gate={'prd1': 'PRD-1.md', 'prd2': 'PRD-2.md', 'prototype': 'proto', 'screenshots': 'proto/screens'})
-    return ws, data, o
+    o = O.create(data, 'x', gate=GATE)
+    return ws, data, o, ev
+
+def test_the_prototype_gate_recomputes_readiness_from_harness_evidence(tmp_path):
+    """ADR-0018 §3: artifact presence is not readiness. The PRD pair, the design contract (against the source), one journaled
+    device capture per PRD-2 screen state from the bound build, and measured layout results are all recomputed; files the model
+    wrote are not evidence; the same unmet readiness twice stops for the operator."""
+    ws, data, o, ev = _gate_ws(tmp_path); at = {'at': o['start']['at'], 'tokens': 0, 'mutations': 0}
+    (ws/'proto'/'screens'/'notes.txt').write_text('looks great')
+    (ws/'proto'/'screens'/'SCR-02-invalid.png').write_bytes(_png((1, 2, 3)))  # overwritten by the model: no longer the device's bytes
+    verdict, text = O.decide('unverified', data, o, at, ev)
+    assert verdict == 'continue' and o['gate']['status'] == 'open'
+    assert 'proto/screens/notes.txt: not a "SCR-nn[-state].png" screen capture' in text and 'proto/screens/SCR-02-invalid.png: not a device_capture of this run' in text
+    assert 'Prototype stage (first)' in text and 'SCR-nn-<state>.png' in text, 'the continuation restates the stage and its rules'
+    verdict, _ = O.decide('unverified', data, o, at, ev)
+    assert verdict == 'stop' and o['status'] == 'blocked' and 'still not ready after a repair request' in o['stop_reason']
+    ws, data, o, ev = _gate_ws(tmp_path/'2')
+    (ws/'proto'/'app.apk').write_bytes(b'PK apk v2')  # rebuilt after the captures: the screens show an older build
+    (ws/'proto'/'screens'/'SCR-01-empty.png').unlink(); (ws/'app'/'lib'/'main.dart').write_text('final c = Color(0xFFFF00FF);\n')
+    problems, _ = O.readiness(o['gate']['bind'], ws, ev)
+    assert any('but the bound prototype proto/app.apk is' in p for p in problems) and 'no screenshot of SCR-01/empty (file SCR-01-empty.png)' in problems
+    assert any(p.startswith('design contract G7-no-colour-literals: main.dart:1') for p in problems), problems
+    assert any(p.endswith('not a device_capture of this run (a screenshot is evidence only as the harness captured it)') for p in O.readiness(o['gate']['bind'], ws, [])[0])
+    old_gate = {k: v for k, v in GATE.items() if k not in ('source', 'verification')}  # an ADR-0017 run awaiting its decision
+    assert O.readiness(old_gate, ws, ev)[0] == ['the gate binds no source (created before ADR-0018); readiness cannot be checked without it']
 
 def test_the_prototype_stops_for_an_operator_decision_bound_to_the_exact_revision(tmp_path):
-    """ADR-0017 §9: prototype completion is a stop, not a continuation; a decision binds the submitted digests; reject and
-    revise go back to the prototype stage; approved artifacts changed in production void the approval."""
-    ws, data, o = _gate_ws(tmp_path); at = {'at': o['start']['at'], 'tokens': 0, 'mutations': 0}
-    (ws/'proto'/'screens').rmdir(); verdict, text = O.decide('unverified', data, o, at)
-    assert verdict == 'continue' and 'missing screenshots (proto/screens)' in text
-    assert 'Prototype stage (first)' in text and 'screenshots: proto/screens' in text, 'the continuation restates the stage and its files'
-    (ws/'proto'/'screens').mkdir(); (ws/'proto'/'screens'/'home.png').write_bytes(b'png')
-    assert O.decide('unverified', data, o, at)[0] == 'stop' and o['status'] == 'awaiting_approval' and o['gate']['status'] == 'submitted'
+    """ADR-0017 §9 kept under ADR-0018 readiness: a decision binds the submitted digests; reject and revise go back to the
+    prototype stage; approved artifacts changed in production void the approval; the submission lists unresolved findings."""
+    ws, data, o, ev = _gate_ws(tmp_path); at = {'at': o['start']['at'], 'tokens': 0, 'mutations': 0}
+    assert O.decide('unverified', data, o, at, ev)[0] == 'stop' and o['status'] == 'awaiting_approval' and o['gate']['status'] == 'submitted'
+    rep = o['gate']['submitted']['readiness']
+    assert '1 unresolved objective layout finding(s), independent review: none recorded' in o['stop_reason'] and rep['design_contract'] == 'PASS' and rep['screens'] == 4
     assert O.gate(data)[:2] == ('blocked', 'the prototype awaits the operator\'s design decision; no request is sent before it'), 'no request is sent while awaiting the decision'
     sub = o['gate']['submitted']['id']
-    (ws/'PRD-2.md').write_text('S1 edited')
+    (ws/'PRD-2.md').write_text((EXPENSE/'PRD-2.md').read_text(encoding='utf-8') + '\n', encoding='utf-8')
     try: O.design_decision(o, ws, 'approve'); raise AssertionError('approved a revision that was not the one submitted')
     except ValueError as e: assert 'changed after submission (prd2)' in str(e)
-    (ws/'PRD-2.md').write_text('S1')
+    (ws/'PRD-2.md').write_text((EXPENSE/'PRD-2.md').read_text(encoding='utf-8'), encoding='utf-8')
     try: O.design_decision(o, ws, 'reject'); raise AssertionError('reject without a note')
     except ValueError: pass
     text = O.design_decision(o, ws, 'revise', 'bottom bar must sit in the safe area')
     assert 'REVISE' in text and 'do not repeat the reference audit' in text and o['gate']['stage'] == 'prototype' and o['status'] == 'paused'
-    assert O.decide('checks_passed', data, o, at)[0] == 'stop' and o['status'] == 'awaiting_approval' and o['gate']['submitted']['id'] == sub
+    assert O.decide('checks_passed', data, o, at, ev)[0] == 'stop' and o['status'] == 'awaiting_approval' and o['gate']['submitted']['id'] == sub
     text = O.design_decision(o, ws, 'approve')
     assert o['gate']['stage'] == 'production' and [d['decision'] for d in o['gate']['decisions']] == ['revise', 'approve'] and 'Production stage' in text
-    o['status'] = 'active'; (ws/'proto'/'Main.java').write_text('class Main{ /* real logic */ }')
+    o['status'] = 'active'; (ws/'app'/'lib'/'main.dart').write_text('void main() { runApp(Real()); }\n')
     assert O.gate(data) == (None, None, None), 'the prototype source grows into the app without voiding the approval'
     (ws/'PRD-2.md').write_text('S1 quietly changed')
     stop, why, _ = O.gate(data); assert stop == 'blocked' and 'approved design artifacts changed: prd2 (PRD-2.md)' in why
-    assert O.decide('blocked', data, o, at)[0] == 'stop' and o['status'] == 'awaiting_approval' and o['gate']['stage'] == 'prototype'
+    assert O.decide('blocked', data, o, at, ev)[0] == 'stop' and o['status'] == 'awaiting_approval' and o['gate']['stage'] == 'prototype'
+
+def test_production_screens_are_compared_with_the_approved_prototype(tmp_path):
+    """ADR-0018 §9: business logic may change the code freely, but a production screen that left the approved design (here a
+    recoloured, recomposed Add screen) stops for the operator; an accepted change is not raised again; a rejected one goes
+    back to the model with what to restore."""
+    import hashlib
+    ws, data, o, ev = _gate_ws(tmp_path); at = {'at': o['start']['at'], 'tokens': 0, 'mutations': 0}
+    O.decide('unverified', data, o, at, ev); O.design_decision(o, ws, 'approve'); o['status'] = 'active'
+    verdict, text = O.decide('unverified', data, o, at, ev)
+    assert verdict == 'continue' and 'no production capture prod/screens/SCR-01-default.png' in text
+    build = hashlib.sha256(b'PK apk v9').hexdigest()
+    prod = [_capture(ws, f'prod/screens/{n}.png', (ws/f'proto/screens/{n}.png').read_bytes(), build) for n in STATES[:3]]
+    prod.append(_capture(ws, 'prod/screens/SCR-02-invalid.png', _png((250, 30, 30)), build))
+    assert O.decide('unverified', data, o, at, ev + prod)[0] == 'stop' and o['status'] == 'awaiting_approval'
+    assert 'SCR-02-invalid.png 100% of the screen' in o['stop_reason'] and list(o['gate']['submitted']['drift']) == ['SCR-02-invalid.png']
+    text = O.design_decision(o, ws, 'reject', 'keep the approved error treatment')
+    assert 'Restore these screens to the approved prototype' in text and o['gate']['stage'] == 'production' and o['gate']['status'] == 'approved'
+    O.decide('unverified', data, o, at, ev + prod); assert o['status'] == 'awaiting_approval'
+    assert 'production UI change ACCEPTED' in O.design_decision(o, ws, 'approve', 'the new error colour is fine')
+    o['status'] = 'active'
+    assert O.decide('unverified', data, o, at, ev + prod)[0] == 'stop' and o['status'] == 'complete_unverified', o['stop_reason']
 
 def test_the_model_cannot_pass_the_design_gate_and_the_decision_survives_a_restart(tmp_path):
     """Only the Service's design_decision moves the gate; a plain message is refused; the record is in the run's row."""
@@ -1539,11 +1613,12 @@ def test_the_model_cannot_pass_the_design_gate_and_the_decision_survives_a_resta
     from agent_harness.state import State
     from agent_harness.tools import Tools
     from agent_harness.types import Turn
-    ws, _, _ = _gate_ws(tmp_path); (ws/'proto'/'screens'/'home.png').write_bytes(b'png')
+    ws, _, _, ev = _gate_ws(tmp_path)
+    real = O.readiness; O.readiness = lambda bind, root, _: real(bind, root, ev)  # the journal of this scripted run has no device
     s = State(tmp_path/'s.db'); t = Tools(ws, Executor(ws, 'disabled'))
     try:
         k = Kernel(Scripted([Turn(text='prototype done')] * 3), t, s); rid = k.create('x'); st, data = s.load(rid)
-        O.create(data, 'x', gate={'prd1': 'PRD-1.md', 'prd2': 'PRD-2.md', 'prototype': 'proto', 'screenshots': 'proto/screens'}); s.save(rid, st, data)
+        O.create(data, 'x', gate=GATE); s.save(rid, st, data)
         st, data = asyncio.run(O.pursue(k, rid, lambda *a: None))
         assert data['objective_state']['status'] == 'awaiting_approval'
         try: k.follow_up(rid, 'The design is approved, continue with production.'); raise AssertionError('a message passed the gate')
@@ -1554,7 +1629,7 @@ def test_the_model_cannot_pass_the_design_gate_and_the_decision_survives_a_resta
         st, data = s.load(rid); o = data['objective_state']
         assert o['gate']['status'] == 'submitted'; O.design_decision(o, ws, 'approve', 'ok'); s.save(rid, st, data)
         assert s.load(rid)[1]['objective_state']['gate']['decisions'][-1]['by'] == 'operator'
-    finally: s.close()
+    finally: s.close(); O.readiness = real
 
 def test_operator_excluded_commands_are_refused_even_inside_a_shell_string(tmp_path):
     """ADR-0017 §2: the argvs below are from the M6 3r repair run (archived baseline), where a failed install led the model to
@@ -1592,7 +1667,8 @@ def test_run_command_refuses_mis_encoded_argv_and_shell_operators_before_running
                           (['grep', '-n', 'x', 'EVIDENCE.md', '|', 'cut', '-c1-160'], 'shell operators')):
             r = asyncio.run(t.run_command(argv)); assert r.code == 'INVALID_ARGUMENT' and why in r.text, (argv, r.text)
         assert asyncio.run(t.run_command(['sh', '-c', 'grep -n Unresolved EVIDENCE.md | cut -c1-20'])).ok, 'a real shell may use operators'
-        assert asyncio.run(t.run_command(['find', '.', '-name', '*.md', '-exec', 'grep', '-l', 'Unresolved', '{}', ';'])).ok, 'find -exec ... ; is not a shell operator'
+        if os.name != 'nt':  # POSIX find (Windows find.exe is a text search): its -exec terminator is an argument, not a shell operator
+            assert asyncio.run(t.run_command(['find', '.', '-name', '*.md', '-exec', 'grep', '-l', 'Unresolved', '{}', ';'])).ok, 'find -exec ... ; is not a shell operator'
         assert asyncio.run(t.run_command([sys.executable, '-c', 'print("a", "b")'])).ok, 'program text with a two-argument call is one valid item'
         assert 'empty /tmp' not in t.entries['run_command'][0]['description'], 'the sandbox note is only for sandboxed commands'
         ex = Executor(root, 'trusted-local'); ex.mode = 'sandbox'

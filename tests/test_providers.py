@@ -83,6 +83,29 @@ def test_a_reply_cut_off_while_reasoning_leaves_no_empty_assistant_message(tmp_p
         finally: await t.close(); s.close(); await p.close()
     run(case())
 
+def test_assistant_reasoning_field_is_added_only_when_configured(monkeypatch):
+    """IFM answers HTTP 422 to a second message unless every assistant message carries a reasoning field."""
+    sent=[]
+    def handler(req): sent.append(json.loads(req.content)['messages']); return httpx.Response(200,text=sse(chunk({'content':'x'}),chunk({},'stop')),headers={'content-type':'text/event-stream'})
+    hist=[{'role':'user','content':'hi'},{'role':'assistant','content':'Hi!'},{'role':'user','content':'hello'}]
+    async def case(field):
+        monkeypatch.delenv('AGENT_HARNESS_ASSISTANT_REASONING_FIELD',raising=False)
+        if field: monkeypatch.setenv('AGENT_HARNESS_ASSISTANT_REASONING_FIELD',field)
+        p=OpenAIChatProvider('m',openai_client(handler)); await p.turn(hist,[],lambda *a:None); await p.close()
+    run(case(None)); run(case('reasoning'))
+    assert 'reasoning' not in sent[0][2] and sent[1][2]['reasoning']=='' and 'reasoning' not in sent[1][1] and 'reasoning' not in hist[1]
+
+def test_a_cut_off_tool_call_is_sent_with_valid_arguments():
+    """Live NVIDIA: a reply cut at the output limit left '{"argv": ' as tool-call arguments; every later request got HTTP 400."""
+    sent=[]
+    def handler(req): sent.append(json.loads(req.content)['messages']); return httpx.Response(200,text=sse(chunk({'content':'x'}),chunk({},'stop')),headers={'content-type':'text/event-stream'})
+    hist=[{'role':'user','content':'hi'},{'role':'assistant','content':None,'tool_calls':[{'id':'a','type':'function','function':{'name':'run_command','arguments':'{"argv": '}}]},
+          {'role':'tool','tool_call_id':'a','content':'Not executed'}]
+    async def case():
+        p=OpenAIChatProvider('m',openai_client(handler)); await p.turn(hist,[],lambda *a:None); await p.close()
+    run(case())
+    assert sent[0][2]['tool_calls'][0]['function']['arguments']=='{}' and hist[1]['tool_calls'][0]['function']['arguments']=='{"argv": ', 'the journal keeps what the model sent'
+
 def test_kernel_does_not_execute_truncated_chat_tool_call(tmp_path):
     body=sse(chunk({'tool_calls':[{'index':0,'id':'a','type':'function','function':{'name':'write_file','arguments':'{"path":"a.txt","content":"x","expected_sha256":"absent"}'}}]}),chunk({},'length'))
     async def case():
@@ -559,6 +582,14 @@ def test_overflow_detection_is_specific():
     assert not is_context_overflow(overflow('Invalid schema for function read_file'))
     assert not is_context_overflow(ValueError('maximum context length'))  # only SDK errors
 
+def test_a_refused_image_names_the_way_out():
+    """ADR-0018 live: nemotron-3-ultra on NVIDIA answered an image part with 400 'Received multimodal data but multimodal
+    processing is not enabled', streamed as a bare APIError; the run said only 'execution aborted'."""
+    import openai
+    from agent_harness.providers import is_image_refused
+    e = openai.APIError('Received multimodal data but multimodal processing is not enabled. Use --enable-multimodal flag to enable multimodal processing.', request=None, body=None)
+    assert is_image_refused(e) and not is_image_refused(overflow()) and not is_image_refused(ValueError('multimodal'))
+
 def test_prune_policies_by_provider_format():
     r=OpenAIProvider('m',client=object()); h=r.start('task',[])
     h+= [{'type':'reasoning','encrypted_content':'opaque'},{'type':'function_call','call_id':'a','name':'n','arguments':'{}'}]
@@ -616,24 +647,24 @@ def call(t, name, **a): return go(t.invoke(Call('c', name, a)))
 # --- T01: multi-file patch manifest -------------------------------------------------------------------------------
 
 def test_t01_patch_is_all_or_nothing(tmp_path):
-    (tmp_path/'a.py').write_text('x = 1\n'); (tmp_path/'b.py').write_text('y = 2\n'); t = Tools(tmp_path, blobs=tmp_path.parent/'blobs')
+    (tmp_path/'a.py').write_bytes(b'x = 1\n'); (tmp_path/'b.py').write_bytes(b'y = 2\n'); t = Tools(tmp_path, blobs=tmp_path.parent/'blobs')
     try:
         ha, hb = sha(b'x = 1\n'), sha(b'y = 2\n')
         r = call(t, 'apply_patch', changes=[{'path':'a.py','expected_sha256':ha,'old_text':'x = 1','new_text':'x = 10'},
                                             {'path':'b.py','expected_sha256':'0'*64,'content':'y = 20\n'}, {'path':'c.py','expected_sha256':'absent','content':'z\n'}])
         assert not r.ok and r.code == 'CONFLICT' and 'Nothing was written' in r.text and r.mutations == []
-        assert (tmp_path/'a.py').read_text() == 'x = 1\n' and not (tmp_path/'c.py').exists(), 'a stale precondition anywhere writes nothing'
+        assert (tmp_path/'a.py').read_bytes() == b'x = 1\n' and not (tmp_path/'c.py').exists(), 'a stale precondition anywhere writes nothing'
         r = call(t, 'apply_patch', changes=[{'path':'a.py','expected_sha256':ha,'old_text':'x = 1','new_text':'x = 10'},
                                             {'path':'b.py','expected_sha256':hb,'content':'y = 20\n'}, {'path':'c.py','expected_sha256':'absent','content':'z\n'}])
-        assert r.ok and [m['path'] for m in r.mutations] == ['a.py','b.py','c.py'] and (tmp_path/'a.py').read_text() == 'x = 10\n'
+        assert r.ok and [m['path'] for m in r.mutations] == ['a.py','b.py','c.py'] and (tmp_path/'a.py').read_bytes() == b'x = 10\n'
         u = go(t.undo(r.mutations))  # owned-change rollback of the whole manifest (preimages from the blob store)
-        assert u.ok and (tmp_path/'a.py').read_text() == 'x = 1\n' and (tmp_path/'b.py').read_text() == 'y = 2\n' and not (tmp_path/'c.py').exists()
+        assert u.ok and (tmp_path/'a.py').read_bytes() == b'x = 1\n' and (tmp_path/'b.py').read_text() == 'y = 2\n' and not (tmp_path/'c.py').exists()
         assert call(t, 'apply_patch', changes=[{'path':'a.py','expected_sha256':ha,'content':'1'},{'path':'./a.py','expected_sha256':ha,'content':'2'}]).code == 'INVALID_ARGUMENT'
         assert call(t, 'apply_patch', changes=[{'path':'.env','expected_sha256':'absent','content':'K=1'}]).code == 'DENIED'
     finally: go(t.close())
 
 def test_t01_failure_during_writes_restores_written_files(tmp_path, monkeypatch):
-    (tmp_path/'a.py').write_text('a\n'); (tmp_path/'b.py').write_text('b\n'); t = Tools(tmp_path)
+    (tmp_path/'a.py').write_bytes(b'a\n'); (tmp_path/'b.py').write_bytes(b'b\n'); t = Tools(tmp_path)
     real, n = t._write, {'i': 0}
     def flaky(*a):
         n['i'] += 1
@@ -648,12 +679,12 @@ def test_t01_failure_during_writes_restores_written_files(tmp_path, monkeypatch)
     finally: go(t.close())
 
 def test_t01_interrupted_patch_is_reconciled_from_its_journaled_manifest(tmp_path):
-    (tmp_path/'a.py').write_text('a\n'); (tmp_path/'b.py').write_text('b\n'); t = Tools(tmp_path)
+    (tmp_path/'a.py').write_bytes(b'a\n'); (tmp_path/'b.py').write_bytes(b'b\n'); t = Tools(tmp_path)
     c = Call('p', 'apply_patch', {'changes':[{'path':'a.py','expected_sha256':sha(b'a\n'),'content':'A\n'},{'path':'b.py','expected_sha256':sha(b'b\n'),'content':'B\n'}]})
     i = t.intent(c); assert i['effect'] == 'file_patch' and len(json.loads(i['path'])) == 2
     assert t.reconcile(i) == 'NOT_APPLIED'
-    (tmp_path/'a.py').write_text('A\n'); assert t.reconcile(i) == 'UNKNOWN', 'a partial write is never guessed'
-    (tmp_path/'b.py').write_text('B\n'); assert t.reconcile(i) == 'APPLIED'
+    (tmp_path/'a.py').write_bytes(b'A\n'); assert t.reconcile(i) == 'UNKNOWN', 'a partial write is never guessed'
+    (tmp_path/'b.py').write_bytes(b'B\n'); assert t.reconcile(i) == 'APPLIED'
     go(t.close())
 
 # --- Q03: temporary tampering ---------------------------------------------------------------------------------------
@@ -783,13 +814,13 @@ def test_q08_manifest_ownership_comes_from_git_history(tmp_path):
     from agent_harness.ledger import check
     git = lambda *a: subprocess.run(['git', '-C', str(tmp_path), '-c', 'user.email=t@e', '-c', 'user.name=t', *a], check=True, capture_output=True)
     for d in ('a', 'b'):
-        ev = tmp_path/'docs'/'evidence'/d; ev.mkdir(parents=True); (ev/'r.txt').write_text('ok\n'); (ev/'SHA256SUMS').write_text(f'{sha(b"ok" + bytes([10]))}  r.txt\n')
+        ev = tmp_path/'docs'/'evidence'/d; ev.mkdir(parents=True); (ev/'r.txt').write_bytes(b'ok\n'); (ev/'SHA256SUMS').write_text(f'{sha(b"ok" + bytes([10]))}  r.txt\n')
     (tmp_path/'docs'/'requirement-ledger.json').write_text(json.dumps([{'test_id':d,'status':'PASSED','evidence_ids':[f'docs/evidence/{d}/r.txt']} for d in ('a','b')]))
     assert set(check(tmp_path)['manifests'].values()) == {'unknown (no git repository)'}
     git('init', '-q'); git('add', 'docs/evidence/a'); git('commit', '-qm', 'a')
     r = check(tmp_path)
     assert r['manifests'] == {'docs/evidence/a/SHA256SUMS': 'committed', 'docs/evidence/b/SHA256SUMS': 'untracked'} and 'not committed' in r['release']
-    (tmp_path/'docs'/'evidence'/'a'/'r.txt').write_text('edited\n'); (tmp_path/'docs'/'evidence'/'a'/'SHA256SUMS').write_text(f'{sha(b"edited" + bytes([10]))}  r.txt\n')
+    (tmp_path/'docs'/'evidence'/'a'/'r.txt').write_bytes(b'edited\n'); (tmp_path/'docs'/'evidence'/'a'/'SHA256SUMS').write_text(f'{sha(b"edited" + bytes([10]))}  r.txt\n')
     r = check(tmp_path)
     assert r['altered'] == [] and r['manifests']['docs/evidence/a/SHA256SUMS'] == 'modified since commit', 'a coordinated edit is now visible'
 
@@ -878,7 +909,7 @@ def test_identical_commands_with_identical_output_are_marked_repeated_despite_un
     from agent_harness.tools import Tools
     from agent_harness.types import Call, Turn
     from test_core import Scripted
-    root = tmp_path/'ws'; root.mkdir(); (root/'a.txt').write_text('x\n')
+    root = tmp_path/'ws'; root.mkdir(); (root/'a.txt').write_bytes(b'x\n')
     cmd = lambda i: Turn([Call(f'c{i}', 'run_command', {'argv': [sys.executable, '-c', 'print(1)']})])
     h = hashlib.sha256(b'x\n').hexdigest()
     cat = lambda i: Turn([Call(f'k{i}', 'run_command', {'argv': [sys.executable, '-c', 'print(open("a.txt").read())']})])

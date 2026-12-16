@@ -1,4 +1,4 @@
-import asyncio, base64, contextvars, errno, hashlib, json, os, re, stat, tempfile, time
+import asyncio, base64, contextvars, errno, hashlib, json, os, posixpath, re, stat, tempfile, time
 from pathlib import Path
 import httpx
 from jsonschema import Draft202012Validator
@@ -12,6 +12,14 @@ MAX_PATCH_FILES=50
 READ_FLAGS=os.O_RDONLY|getattr(os,'O_NOFOLLOW',0)|getattr(os,'O_NONBLOCK',0)|getattr(os,'O_BINARY',0)
 MAX_IMAGE=5_000_000
 MAX_RESULT=32_000
+# Pipeline steps and the approved skills they need (only those the operator offered in this run): tools._needs
+STEP_SKILLS={'audit':('device_audit',('app-audit',)),
+             'prd':('writing the PRD pair',('app-audit','android-app-build')),
+             'design':('DIRECTIONS.md, directions/ captures and DESIGN.md',('android-app-build','frontend-design','ui-ux-pro-max','impeccable-native-references')),
+             'code':('writing the prototype source',('android-app-build',)),
+             'review':('capturing the prototype screens',('app-design-review',))}
+LAUNCH_POLLS=5  # screen reads after a launch before a system window in front is reported
+SETTLE,LAUNCH_SETTLE=0.6,1.5  # seconds before reading the screen an action led to (the UI finishes its transition)
 # Model-visible preview of an output larger than MAX_RESULT; the full redacted text goes to the artifact store first.
 PREVIEW_HEAD,PREVIEW_TAIL=24_000,6_000
 HISTORY_PAGE=24_000  # chars per history_get/history_read page (stays under MAX_RESULT with its JSON wrapper)
@@ -82,7 +90,7 @@ class Tools:
         if self.blobs: self.blobs.mkdir(mode=0o700,parents=True,exist_ok=True)
         self.entries={}
         # Set by the kernel for the active run: artifact store and (state, run_id) for history tools.
-        self.artifacts=None; self.history_source=None; self.protected=()
+        self.artifacts=None; self.history_source=None; self.protected=(); self._sheet=None
         self.register('list_files','List workspace entries, excluding common generated and secret paths.',schema({'path':P},[]),self.list_files,True)
         self.register('read_file','Read numbered lines from a UTF-8 file and its SHA-256 for guarded edits.',schema({'path':P,'start':{'type':'integer','minimum':1},'end':{'type':'integer','minimum':1}},['path']),self.read_file,True)
         self.register('search_code','Search workspace text with ripgrep fixed-string matching.',schema({'query':S},['query']),self.search_code,True)
@@ -155,9 +163,9 @@ class Tools:
             app={'app':{'enum':apps,'description':'The granted app to act on'+('' if len(apps)==1 else ' (required: '+', '.join(apps)+')')}}
             self.register('device_screen',f'Read the screen of the authorized Android app {pkg}: one line per element (ref, class, text/label/hint, id, centre, flags) and an observation id. Act with device_tap/device_type/device_back naming that observation id (they act on that app). screenshot: also attach the native screenshot as model input.',
                 schema({**app,'screenshot':{'type':'boolean'}},[]),self.device_screen,True)
-            self.register('device_tap','Tap an element of the current observation. Refused if the observation is stale, the element moved off or was disabled (STALE_ELEMENT), or another app is in front.',schema({'observation':obs,'element':ref},['observation','element']),self.device_tap,False)
-            self.register('device_type','Focus a text field of the current observation, clear it and type text (A-Z a-z 0-9 space . _ @ -; at most 64 characters).',schema({'observation':obs,'element':ref,'text':{'type':'string','pattern':'^[A-Za-z0-9 ._@-]{1,64}$'}},['observation','element','text']),self.device_type,False)
-            self.register('device_back','Press Back.',schema({'observation':obs},['observation']),self.device_back,False)
+            self.register('device_tap','Tap an element of the current observation; returns the screen the tap led to (no device_screen call needed). Refused if the observation is stale (the current screen is returned to act on), the element moved off or was disabled (STALE_ELEMENT), or another app is in front.',schema({'observation':obs,'element':ref},['observation','element']),self.device_tap,False)
+            self.register('device_type','Focus a text field of the current observation, clear it and type text (A-Z a-z 0-9 space . _ @ -; at most 64 characters); returns the screen after typing.',schema({'observation':obs,'element':ref,'text':{'type':'string','pattern':'^[A-Za-z0-9 ._@-]{1,64}$'}},['observation','element','text']),self.device_type,False)
+            self.register('device_back','Press Back; returns the screen it led to.',schema({'observation':obs},['observation']),self.device_back,False)
             if device.get('install'):
                 self.register('device_install',f'Install an APK built in the workspace onto the device. Only a build of {pkg} is accepted (package name checked); no runtime permissions are granted.',
                     schema({**app,'path':P},['path']),self.device_install,False)
@@ -167,14 +175,16 @@ class Tools:
             if allow_write:  # ADR-0017: prototype/production screenshots as workspace files, bytes exactly as the device captured them
                 self.register('device_capture',f'Save the current screen of {pkg} as a PNG in the workspace (exactly the device capture; refused when another app is in front). For prototype and verification evidence, e.g. prototype/screens/home-empty.png. expected_sha256: "absent" for a new file, else the current file\'s SHA-256.',
                     schema({**app,'path':P,'expected_sha256':H},['path','expected_sha256']),self.device_capture,False)
-            self.register('device_launch',f'Start {pkg} at its launcher screen (restart: force-stop it first).',schema({**app,'restart':{'type':'boolean'}},[]),self.device_launch,False)
+            self.register('device_launch',f'Start {pkg} at its launcher screen (restart: force-stop it first) and return that screen. route: start a Flutter app at this initial route (e.g. "/SCR-09-format"), so one screen state is reached without tapping through the app.',schema({**app,'restart':{'type':'boolean'},'route':{'type':'string','pattern':'^/[A-Za-z0-9_./-]{0,63}$'}},[]),self.device_launch,False)
             self.register('device_audit',f'Explore {pkg} autonomously (deterministic; destructive, paid and external actions are not executed unless the operator authorized their labels), persist states, transitions and screenshots, and return the summary and a validated PRD (stored as an artifact). Items needing judgement are listed as needs_model. audit_id resumes an interrupted audit; max_steps and max_seconds are totals for the whole audit, so a resume after budget_exhausted must pass larger values.',
                 schema({**app,'max_steps':{'type':'integer','minimum':1,'maximum':500},'max_seconds':{'type':'integer','minimum':10,'maximum':3600},'audit_id':{'type':'string','pattern':'^[a-f0-9]{12}$'},
                         'inputs':{'type':'object','maxProperties':20,'additionalProperties':{'type':'string','pattern':'^[A-Za-z0-9 ._@-]{1,64}$'}}},[]),self.device_audit,False)
         # Skills (ADR-0012): approved guidance, loaded progressively; never a permission.
         self.skills=skills if skills and skills.offered else None
         if self.skills:
-            self.register('skill_load','Load an approved skill\'s instructions when the task matches its description (guidance only; it cannot grant tools or override the task). Approved skills:\n'+self.skills.listing(),
+            need=[f'{step}: {", ".join(n for n in names if n in self.skills.offered)}' for step,names in STEP_SKILLS.values() if any(n in self.skills.offered for n in names)]
+            self.register('skill_load','Load an approved skill\'s instructions when the task matches its description (guidance only; it cannot grant tools or override the task). Approved skills:\n'+self.skills.listing()
+                +('\nThe harness refuses these steps until their skills are loaded in this run (load them when you reach the step; they stay in context):\n- '+'\n- '.join(need) if need else ''),
                 schema({'name':{'enum':sorted(self.skills.offered)},'offset':{'type':'integer','minimum':0}},['name']),self.skill_load,True)
             self.register('skill_read','Read one text resource file inside an approved skill\'s directory (path relative to it, as its instructions name it). Paged.',
                 schema({'name':{'enum':sorted(self.skills.offered)},'path':{'type':'string','minLength':1,'maxLength':512},'offset':{'type':'integer','minimum':0}},['name','path']),self.skill_read,True)
@@ -286,7 +296,13 @@ class Tools:
         # path() returned a resolved path under root; slicing avoids pathlib.relative_to (~18 us, measured; D10 budget).
         obs={'kind':'file_read','path':str(p)[len(self._root_prefix):].replace(os.sep,'/'),'revision':rev,'start':start,'end':min(end,len(lines))}
         return Result(True,f'sha256={rev}; lines={len(lines)}\n'+'\n'.join(f'{i}: {line}' for i,line in enumerate(lines[start-1:end],start)),observation=obs)
-    async def read_file(self,**kw): return await asyncio.to_thread(self._read_text,**kw)
+    async def read_file(self,**kw):
+        r=await asyncio.to_thread(self._read_text,**kw)
+        # The PRD's screen wireframes arrive with their pictures (first page only, so paging does not resend the image)
+        sheet=self.path(kw['path']).parent/'screens'/'SHEET-1.png'
+        if r.ok and Path(kw['path']).name=='REFERENCE-PRD-2.md' and kw.get('start',1)==1 and sheet.is_file():
+            r.image=image_data(sheet); r.text+=f'\n[attached: {Path(kw["path"]).parent.as_posix()}/screens/SHEET-1.png, the numbered screen designs (D-nn) of this reference]'
+        return r
     async def search_code(self,query):
         args=['rg','--fixed-strings','--line-number','--no-heading','--max-count','20','--max-columns','500','--max-columns-preview',
               '--glob','!*.pem','--glob','!*.key','--glob','!**/.env*','--glob','!**/node_modules/**','--',query,'.']
@@ -528,6 +544,9 @@ class Tools:
             return Result(False,f'Not run: the argument {m[:80]!r} contains `", "`, so several arguments were encoded into one string. Give each argument as its own array item, e.g. ["grep", "-n", "Unresolved", "FILE"].',code='INVALID_ARGUMENT')
         if os.path.basename(argv[0]) not in ('sh','bash','dash') and (ops:=sorted({x for x in argv[1:] if x in ('|','>','>>','<','&&','||','2>&1')})):
             return Result(False,f'Not run: {" ".join(ops)} are shell operators, but argv is executed directly without a shell. Use ["sh", "-c", "<the whole command line>"] for pipes and redirection.',code='INVALID_ARGUMENT')
+        # Device tools wait for the screen they lead to; a sleep only costs a model request (live: 73 of 731 requests).
+        if 'device_screen' in self.entries and os.path.basename(argv[0])=='sleep':
+            return Result(False,'Not run: device_tap, device_back, device_type and device_launch already wait and return the screen they led to; read it there instead of sleeping.',code='INVALID_ARGUMENT')
         # Every word of the argv is checked, so `bash -c "... /sdk/emulator/emulator -avd x"` is caught as well (ADR-0016 3r live).
         hit=sorted(self.deny_commands.intersection(os.path.basename(w) for w in re.split(r'[\s;&|()`<>"\'=]+',' '.join(argv)) if w)) if self.deny_commands else []
         if hit: return Result(False,f'Not run: {", ".join(hit)} is excluded from this run by the operator. Changing the execution environment (emulators, SDK or toolchain installs, direct device commands) needs a separate operator authorization. '
@@ -568,11 +587,12 @@ class Tools:
         return Result(True,json.dumps({'kind':'browser_screenshot','bytes':len(png),'artifact':sha}),image={'mime':'image/png','data':base64.b64encode(png).decode()},artifact=sha)
     async def skill_load(self,name,offset=0):
         from .skills import SkillError
-        try: return Result(True,self.skills.load(name,set(self.entries),offset))
+        # ADR-0018 §6: which approved revision was read is journaled, so skill use can be tied to rendered outcomes later
+        try: return Result(True,self.skills.load(name,set(self.entries),offset),observation={'kind':'skill_load','name':name,'digest':self.skills.offered[name]['digest'],'offset':offset})
         except SkillError as e: return Result(False,str(e),code='DENIED')
     async def skill_read(self,name,path,offset=0):
         from .skills import SkillError
-        try: return Result(True,self.skills.read(name,path,offset))
+        try: return Result(True,self.skills.read(name,path,offset),observation={'kind':'skill_read','name':name,'path':path,'digest':self.skills.offered[name]['digest'],'offset':offset})
         except SkillError as e: return Result(False,str(e),code='DENIED')
     async def _dev(self):
         from .device import AndroidDevice
@@ -593,30 +613,51 @@ class Tools:
             return await coro_fn(d)
         except DeviceError as e: return Result(False,f'{e.code}: {e}',code=codes.get(e.code,e.code if e.code in ERROR_CODES else 'INTERNAL'))
     async def device_screen(self,screenshot=False,app=None):
+        return await self._device(lambda d: self._screen(d,screenshot),app)
+    async def _after(self,d,done,settle=None):
+        """An action's result followed by the screen it led to: one model request per action instead of two (live: 144 taps
+        each followed by a device_screen request, plus 73 sleep requests waiting for the UI)."""
+        await asyncio.sleep(SETTLE if settle is None else settle)
+        r=await self._screen(d)
+        r.text=f'{done() if callable(done) else done}; the screen now:\n{r.text}'
+        return r
+    async def _stale(self,d,e):
+        """A refused action on an old observation, answered with the current screen so the next call can act on it."""
+        r=await self._screen(d)
+        return Result(False,f'{e.code}: {e}. Current screen (act on this observation):\n{r.text}',code='CONFLICT' if e.code.startswith('STALE') else 'NOT_FOUND',observation=r.observation)
+    async def _act(self,d,action,done,settle=None):
+        from .device import DeviceError
+        try: await action()
+        except DeviceError as e:
+            if e.code in ('STALE_SCREEN','STALE_ELEMENT','NOT_FOUND'): return await self._stale(d,e)
+            raise
+        return await self._after(d,done,settle)
+    async def _screen(self,d,screenshot=False):
         from .device import compact
-        async def go(d):
-            o=await d.observe(screenshot)
-            head=f'observation {o["id"]} · foreground {o["package"]}/{o["activity"]}'+('' if d.in_app(o) else f' (NOT the authorized app {d.package}: actions are refused; use device_back or device_launch)')
-            c=await d.crash() if not d.in_app(o) and hasattr(d,'crash') else None
-            if c: head+=f'\nThe authorized app {d.package} CRASHED (system crash log, {c["at"]}): {c["exception"]}'+(f' {c["frame"]}' if c['frame'] else '')+'. Fix the cause in the source, rebuild and reinstall; relaunching will crash again.'
-            img={'mime':'image/png','data':base64.b64encode(o['png']).decode()} if screenshot else None
-            sha=self._store(o['png'],'image/png') if screenshot and d.in_app(o) else None
-            # another app's content never reaches the model, not even its id-less views
-            # Q05 provenance, journaled with the action: which device, observation, app window and screenshot bytes
-            prov={'kind':'device_screen','serial':d.serial,'device_build':getattr(d,'device_build',None),'observation':o['id'],'package':o['package'],'activity':o['activity'],'screenshot':sha,'ts':o['ts']}
-            if o['package'] is None:  # lock screen, notification shade or a system dialog: polling will not clear it
-                return Result(False,head+': a system window is in front. Try device_back or device_launch once; if it stays, the operator must unlock or clear the device (do not wait and retry).',
-                              code='DEVICE_BLOCKED',observation=prov)
-            return Result(True,head+('\n'+compact(o['elements']) if d.in_app(o) else ''),img if d.in_app(o) else None,observation=prov,artifact=sha if d.in_app(o) else None)
-        return await self._device(go,app)
+        o=await d.observe(screenshot)
+        head=f'observation {o["id"]} · foreground {o["package"]}/{o["activity"]}'+('' if d.in_app(o) else f' (NOT the authorized app {d.package}: actions are refused; use device_back or device_launch)')
+        c=await d.crash() if not d.in_app(o) and hasattr(d,'crash') else None
+        if c: head+=f'\nThe authorized app {d.package} CRASHED (system crash log, {c["at"]}): {c["exception"]}'+(f' {c["frame"]}' if c['frame'] else '')+'. Fix the cause in the source, rebuild and reinstall; relaunching will crash again.'
+        img={'mime':'image/png','data':base64.b64encode(o['png']).decode()} if screenshot else None
+        sha=self._store(o['png'],'image/png') if screenshot and d.in_app(o) else None
+        # another app's content never reaches the model, not even its id-less views
+        # Q05 provenance, journaled with the action: which device, observation, app window and screenshot bytes
+        prov={'kind':'device_screen','serial':d.serial,'device_build':getattr(d,'device_build',None),'observation':o['id'],'package':o['package'],'activity':o['activity'],'screenshot':sha,'ts':o.get('ts')}
+        if o['package'] is None:  # lock screen, notification shade or a system dialog: polling will not clear it
+            return Result(False,head+': a system window is in front. Try device_back or device_launch once; if it stays, the operator must unlock or clear the device (do not wait and retry).',
+                          code='DEVICE_BLOCKED',observation=prov)
+        return Result(True,head+('\n'+compact(o['elements']) if d.in_app(o) else ''),img if d.in_app(o) else None,observation=prov,artifact=sha if d.in_app(o) else None)
     async def device_tap(self,observation,element):
-        async def go(d): e=await d.tap(observation,element); return Result(True,f'tapped {element} at {e["at"][0]},{e["at"][1]}; observe again')
+        async def go(d):
+            hit={}
+            async def tap(): hit.update(await d.tap(observation,element))
+            return await self._act(d,tap,lambda: f'tapped {element} at {hit["at"][0]},{hit["at"][1]}')
         return await self._device(go,current=True)
     async def device_type(self,observation,element,text):
-        async def go(d): await d.type_text(observation,element,text); return Result(True,f'typed into {element}; observe again')
+        async def go(d): return await self._act(d,lambda: d.type_text(observation,element,text),lambda: f'typed into {element}')
         return await self._device(go,current=True)
     async def device_back(self,observation):
-        async def go(d): await d.key(observation,'back'); return Result(True,'pressed Back; observe again')
+        async def go(d): return await self._act(d,lambda: d.key(observation,'back'),lambda: 'pressed Back')
         return await self._device(go,current=True)
     async def device_capture(self,path,expected_sha256,app=None):
         if not path.endswith('.png'): return Result(False,'path must end in .png',code='INVALID_ARGUMENT')
@@ -624,17 +665,59 @@ class Tools:
             o=await d.observe(True)
             if not d.in_app(o): return Result(False,f'{o["package"] or "a system window"} is in front, not {d.package}: nothing captured',code='DEVICE_BLOCKED' if o['package'] is None else 'CONFLICT')
             r=await self._mutate(self._write,path=path,content='',expected_sha256=expected_sha256,raw=o['png'])
-            if r.ok: r.text=f'captured observation {o["id"]} ({o["activity"]}) to {path}; '+r.text
+            if r.ok:
+                from .design import screen_checks
+                env=await d.environment() if hasattr(d,'environment') else getattr(d,'display',None)
+                found=screen_checks(o['elements'],env)
+                from .design import look, MONOCHROME, label
+                tone=look(o['png'])
+                if found is not None and tone and tone['coloured']<MONOCHROME: found.append({'check':'monochrome','severity':'minor','element':'screen','detail':f'{tone["coloured"]:.1%} of the content area is coloured ({tone["hues"]} hue group(s)): colour carries no role here'})
+                if found is not None and self.history_source:
+                    ref=self._reference_texts()
+                    found+=[{'check':'copied-text','severity':'major','element':label(e)[:60],'detail':'the same words as a reference app screen; write our own'} for e in o['elements'] if ' '.join(label(e).split()).casefold() in ref]
+                # After a harness restart no install ran in this process: read the installed build from the device (live: 25
+                # captures recorded with no build were rejected by the gate and all of them were taken again)
+                if getattr(d,'installed_sha',None) is None and hasattr(d,'installed_build'): d.installed_sha=await d.installed_build()
+                build=getattr(d,'installed_sha',None)
+                # ADR-0018 §3 provenance: these bytes are this device observation of this installed build, with its measured
+                # environment and objective layout results; the design gate trusts a screenshot only through this record
+                r.observation={'kind':'device_capture','path':path,'sha256':hashlib.sha256(o['png']).hexdigest(),'serial':d.serial,'device_build':getattr(d,'device_build',None),
+                               'observation':o['id'],'package':o['package'],'activity':o['activity'],'build':build,'env':env,'findings':found,'look':tone,'ts':o.get('ts')}
+                r.image={'mime':'image/png','data':base64.b64encode(o['png']).decode()}  # look at every capture: 0 of 69 were viewed live
+                r.text=f'captured observation {o["id"]} ({o["activity"]}) to {path} (image attached: judge it)'+(f' from build {build[:12]}' if build else ' (installed build unknown: install it with device_install before capturing evidence)')+'; '+r.text+(f'; {len(found)} objective layout finding(s): '+'; '.join(f'{f["check"]} {f["element"]!r} {f["detail"]}' for f in found[:6]) if found else '')
+                if (old:=self._other_builds(path,build)): r.text+=f'\nThese captures in the same folder come from another build and will be refused as evidence; retake only them: {", ".join(old)}'
             return r
         return await self._device(go,app)
+    def _other_builds(self,path,build):
+        """Files beside `path` whose journaled capture came from a different build than `build` (live: four builds were mixed
+        in one folder and the model learnt it only at submission, after 25 captures)."""
+        if not self.history_source or not build: return []
+        state,rid=self.history_source[0],self.history_source[1]
+        by_sha={a['observation']['sha256']:a['observation'].get('build') for a in state.actions(rid) if a['name']=='device_capture' and a['ok'] and a['observation'] and a['observation'].get('sha256')}
+        here=self.path(path); folder=here.parent
+        out=[]
+        for f in sorted(folder.glob('*.png')) if folder.is_dir() else ():
+            if f==here: continue  # this capture is journaled only after the call returns
+            b=by_sha.get(hashlib.sha256(f.read_bytes()).hexdigest(),'')
+            if b!=build: out.append(f.name)
+        return out
     async def device_clean_install(self,path,app=None): return await self.device_install(path,clean=True,app=app)
     async def device_install(self,path,clean=False,app=None):
         p=self.path(path)
         if not p.is_file() or p.suffix!='.apk' or p.stat().st_size>300_000_000: return Result(False,'path must be an .apk file in the workspace (at most 300 MB)',code='INVALID_ARGUMENT')
-        async def go(d): v=await d.install(p,clean); n=getattr(d,'signing_note',''); return Result(True,f'installed {path} ({", ".join(v)})'+(f'; {n}' if n else '')+'; launch it with device_launch')
+        async def go(d):
+            v=await d.install(p,clean); n=getattr(d,'signing_note',''); d.installed_sha=hashlib.sha256(p.read_bytes()).hexdigest()
+            return Result(True,f'installed {path} ({", ".join(v)})'+(f'; {n}' if n else '')+'; launch it with device_launch',
+                          observation={'kind':'device_install','path':path,'apk_sha256':d.installed_sha,'package':d.package,'serial':d.serial,'version':v})
         return await self._device(go,app)
-    async def device_launch(self,restart=False,app=None):
-        async def go(d): await d.launch(restart); return Result(True,f'launched {d.package}; observe the screen')
+    async def device_launch(self,restart=False,route=None,app=None):
+        async def go(d):
+            await (d.launch(restart,route) if route else d.launch(restart))
+            # live CPH2471: a cold debug start takes ~10 s and focus is briefly empty after it; poll before reporting a blocked device
+            for _ in range(LAUNCH_POLLS):
+                r=await self._after(d,f'launched {d.package}'+(f' at route {route}' if route else ''),LAUNCH_SETTLE)
+                if r.code!='DEVICE_BLOCKED': break
+            return r
         return await self._device(go,app)
     async def device_audit(self,max_steps=None,max_seconds=None,audit_id=None,inputs=None,app=None):
         from .audit import Explorer
@@ -650,21 +733,84 @@ class Tools:
             cfg['max_actions']=cfg['max_steps']  # one interaction per step at most: the step total is the limit
             ex=Explorer(d,state,audit_id,{**cfg,'inputs':inputs or {},'allow':self.device_grant['allow']})
             from .device import DeviceError
+            async def put(p,content='',raw=None):
+                q=self.path(p)
+                if raw is not None and q.is_file() and q.read_bytes()==raw: return 'unchanged'  # a screenshot already exported
+                w=await self._mutate(self._write,path=p,content=content,raw=raw,expected_sha256=hashlib.sha256(q.read_bytes()).hexdigest() if q.is_file() else 'absent')
+                return 'written' if w.ok else w.text
+            async def export(aid):
+                # ADR-0017: the audit's own record reaches the workspace as files (journaled writes), so PRD synthesis cites it, never
+                # retypes it. Also after a driver failure (live: 53 recorded states of an app stayed in SQLite, so the PRD called its
+                # reading plans UNKNOWN). Screenshots too, named by the SHA-256 prefix EVIDENCE.md cites, for read_image.
+                r=generate(state.db,aid); files={}
+                for name,text in (('REFERENCE-PRD-1.md',r['prd1']),('REFERENCE-PRD-2.md',r['prd2']),('EVIDENCE.md',r['evidence'])):
+                    files[f'audit/{d.package}/{name}']=await put(f'audit/{d.package}/{name}',text)
+                shots=[x for (x,) in state.db.execute('SELECT screenshot FROM audit_states WHERE audit_id=? AND screenshot IS NOT NULL',(aid,))]
+                art=next((Path(f).with_name(Path(f).stem+'-artifacts') for _,n,f in state.db.execute('PRAGMA database_list') if n=='main' and f),None)
+                saved=0
+                for sh in shots:
+                    f=art/sh[:2]/sh if art else None
+                    if f and f.is_file() and (await put(f'audit/{d.package}/screens/{sh[:12]}.png',raw=f.read_bytes())) in ('written','unchanged'): saved+=1
+                from .design import sheet
+                from .prd import SHEET_SIZE
+                ev=r['structured']['evidence']; designs=sorted((int(i[1:]),x['screenshot']) for i,x in ev.items() if i[0]=='D' and x.get('screenshot'))
+                sheets=[]
+                for k in range(0,len(designs),SHEET_SIZE):
+                    items=[(n,f.read_bytes()) for n,sh in designs[k:k+SHEET_SIZE] if art and (f:=art/sh[:2]/sh).is_file()]
+                    if not items: continue
+                    png=await asyncio.to_thread(sheet,items); name=f'audit/{d.package}/screens/SHEET-{k//SHEET_SIZE+1}.png'
+                    if (await put(name,raw=png)) in ('written','unchanged'): sheets.append((name,png))
+                self._sheet=sheets[0][1] if sheets else None
+                return r,files,(f'audit/{d.package}/screens/: {saved} of {len(shots)} state screenshots (file name = SHA-256 prefix cited in EVIDENCE.md)'
+                                +(f'; every screen design (D-nn) numbered on {", ".join(n for n,_ in sheets)} (the first is attached: look at the reference before designing; read_image the others and the full screenshots REFERENCE-PRD-2.md names)' if sheets else ''))
+            failed_before=bool(used.get('error'))
             try: summary=await ex.run()
             except DeviceError as e:  # progress made before a driver failure is part of the result (not "no change")
                 n=state.db.execute('SELECT count(*) FROM audit_states WHERE audit_id=?',(ex.id,)).fetchone()[0]
-                raise DeviceError(e.code,f'{e} (audit {ex.id} so far: {ex.stats["steps"]} steps, {n} states; resume with the same audit_id)') from None
-            r=generate(state.db,ex.id)
+                try: _,files,shots=await export(ex.id); kept='; its record so far is in '+', '.join(files)+'; '+shots
+                except Exception as x: kept=f'; exporting its partial record failed: {type(x).__name__}: {str(x)[:200]}'
+                # live: a model resumed one audit 5+ times after the same driver death; each resume added only a few steps
+                nxt=('do not resume it again: the driver failed on this audit before. Write the PRD from the exported record and mark what it lacks as UNKNOWN'
+                     if failed_before else 'resume once with the same audit_id; if it fails again, use the exported record')
+                raise DeviceError(e.code,f'{e} (audit {ex.id} so far: {ex.stats["steps"]} steps, {n} states{kept}; {nxt})') from None
+            r,files,shots=await export(ex.id)
             sha=self._store(r['prd1'].encode(),'text/markdown'); sha2=self._store(r['prd2'].encode(),'text/markdown')
             needs=[json.loads(x)['needs_model'] for (x,) in state.db.execute("SELECT detail FROM audit_events WHERE audit_id=? AND detail LIKE '%needs_model%'",(ex.id,))]
-            # ADR-0017: the audit's own record reaches the workspace as files (journaled writes), so PRD synthesis cites it, never retypes it
-            files={}
-            for name,text in (('REFERENCE-PRD-1.md',r['prd1']),('REFERENCE-PRD-2.md',r['prd2']),('EVIDENCE.md',r['evidence'])):
-                p=f'audit/{d.package}/{name}'; q=self.path(p)
-                w=await self._mutate(self._write,path=p,content=text,expected_sha256=hashlib.sha256(q.read_bytes()).hexdigest() if q.is_file() else 'absent')
-                files[p]='written' if w.ok else w.text
-            return Result(True,json.dumps({**summary,'prd_artifact':sha,'prd2_artifact':sha2,'prd_problems':r['problems'],'needs_model':needs,'files':files},ensure_ascii=False),artifact=sha)
+            img={'mime':'image/png','data':base64.b64encode(self._sheet).decode()} if self._sheet else None
+            return Result(True,json.dumps({**summary,'prd_artifact':sha,'prd2_artifact':sha2,'prd_problems':r['problems'],'needs_model':needs,'files':files,'screenshots':shots},ensure_ascii=False),img,artifact=sha)
         return await self._device(go,app)
+    def _done(self):
+        state,rid=self.history_source[0],self.history_source[1]
+        return [a for a in state.actions(rid) if a['ok'] and a['observation']]
+    def _needs(self,name,args):
+        """What a pipeline step needs before it runs, checked when the step is taken. Live two-Bible run: the design skills were
+        offered and never loaded (0 of 4), no direction was rendered, and the UI fell back to framework defaults."""
+        if not self.history_source: return None
+        from . import objective as O
+        bind=((self.history_source[2].get('objective_state') or {}).get('gate') or {}).get('bind') or {}
+        paths=[posixpath.normpath(x) for x in ([args.get('path')] if args.get('path') else [c.get('path') for c in args.get('changes') or ()]) if x]
+        if name not in ('write_file','edit_file','apply_patch','device_capture','device_audit') or (not paths and name!='device_audit'): return None
+        under=lambda role: role in bind and any(x==posixpath.normpath(bind[role]) or x.startswith(posixpath.normpath(bind[role])+'/') for x in paths)
+        base=posixpath.dirname(posixpath.normpath(bind['design'])) if 'design' in bind else None
+        design=under('design') or base is not None and any(posixpath.relpath(x,base or '.')=='DIRECTIONS.md' or posixpath.relpath(x,base or '.').startswith('directions/') for x in paths)
+        steps=[k for k,hit in (('audit',name=='device_audit'),('prd',under('prd1') or under('prd2')),('design',design),('code',under('source')),('review',name=='device_capture' and under('screenshots'))) if hit]
+        journal=self._done()
+        if self.skills:
+            loaded={a['observation'].get('name') for a in journal if a['name']=='skill_load'}
+            missing=sorted({n for k in steps for n in STEP_SKILLS[k][1] if n in self.skills.offered and n not in loaded})
+            if missing: return Result(False,f'Not run: this step ({", ".join(STEP_SKILLS[k][0] for k in steps)}) needs the approved guidance first: '+', '.join(f'skill_load("{n}")' for n in missing)+'. Load each once (it stays in context), follow it, then repeat this call.',code='DEPENDENCY_MISSING')
+        # Stage A before the design contract: alternatives rendered on the device and compared (android-app-build §2)
+        if under('design') and self.skills and 'android-app-build' in self.skills.offered and not self.path(bind['design']).exists() and (problems:=O.stage_a(self.root,bind,[a['observation'] for a in journal])):
+            return Result(False,'Not written: '+bind['design']+' comes after creative direction. '+'; '.join(problems)+'.',code='DEPENDENCY_MISSING')
+        return None
+    def _reference_texts(self):
+        """Short visible strings (3-6 words) of every audited reference screen: titles and labels a redesign must not copy."""
+        out=set()
+        for (els,) in self.history_source[0].db.execute('SELECT elements FROM audit_states'):
+            for e in json.loads(els or '[]'):
+                t=' '.join(str(e.get('text') or e.get('label') or '').split())
+                if 3<=len(t.split())<=6 and re.search('[A-Za-z]{3}',t): out.add(t.casefold())
+        return out
     async def invoke(self,call):
         r=await self._invoke(call)
         # Redact before truncation so a secret is never split across the cut; applies to errors too.
@@ -689,6 +835,7 @@ class Tools:
         if err: return Result(False,'Schema validation failed: '+err.message[:500],code='INVALID_ARGUMENT')
         # Messages never include str(OSError): it embeds absolute host paths.
         CALL_ID.set(call.id)
+        if (r:=self._needs(call.name,call.arguments)): return r
         try:
             async with self.semaphore: return await fn(**call.arguments)
         except PolicyError as exc: return Result(False,f'Denied by file policy: {exc}',code='DENIED')

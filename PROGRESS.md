@@ -363,6 +363,10 @@ Phase 2 is therefore **not complete**. P2.4/P2.5, prompt caching, the lockfile a
 
 | Check | Command | Exit | Result | Evidence |
 |---|---|---:|---|---|
+| ADR-0018 baseline (clean 11f7fae) | `.venv/bin/python -m pytest -q -p no:cacheprovider` | 0 | 329 passed, 18 skipped | `docs/evidence/adr0018.json#pytest-baseline.txt` |
+| ADR-0018 after (×3) | same | 0 | 333 passed, 18 skipped (pre-existing web.py thread race warned in 3 of 6 runs; guarded) | `adr0018.json#pytest-after.txt` |
+| ADR-0018 lint | `ruff check src tests`; `mypy src/agent_harness --ignore-missing-imports` | 0 | clean | `adr0018.json#lint.txt` |
+| ADR-0018 ledger | `python -m agent_harness.ledger .` | 1 | 129 PASSED, 0 demoted, 0 altered; engineering preview | this file |
 | BASELINE (before changes) | `PYTHONPATH=src python -m pytest -q` | 1 | 15 passed, 1 failed (`test_real_edit_and_verify`) | this file |
 | Baseline after fix (×5) | same | 0 | 16 passed each | this file |
 | Full suite | `PYTHONPATH=src python -m pytest -v -p no:cacheprovider` | 0 | 54 passed in 31.82 s (incl. 14 sandbox adversarial) | `docs/evidence/phase1.json#pytest.txt` |
@@ -482,6 +486,20 @@ Phase 2 is therefore **not complete**. P2.4/P2.5, prompt caching, the lockfile a
 <a id="changelog"></a>
 
 ## Changelog
+
+### Unreleased: ADR-0018 slice 1 (2026-12-15, engineering preview)
+
+- Design contract reads the PRD pair's R/SCR/BG ids and DESIGN.md sections by name; adds visual language, per-screen
+  hierarchy, asset records (G9) and Flutter token checks; PASS/FAILED/PARTIAL/BLOCKED with exit codes 0/1/2/3.
+- Prototype gate recomputes readiness from files and the journal (device captures from the bound build, contract PASS,
+  per-state coverage, measured layout findings); new required gate roles `design` and `source`; optional `verification`
+  role compares production captures with the approved screens.
+- `device_capture`/`device_install`/`skill_load`/`skill_read` journal provenance; `AndroidDevice.environment()`.
+- Agent CLI exit code follows the objective outcome; the CLI prints the skills a run was offered.
+- Windows fixes: ledger manifest paths, lease holder readable under the Windows lock, SDK build tools by suffix and numeric version.
+- Skills: android-app-build 3.0.0, app-design-review 3.0.0, app-audit 1.1.0 (re-approval needed).
+- web.py: the browser reader thread no longer raises when the event loop closed first (intermittent test warning).
+- Not done: live visual A/B, delivery, iOS, lifecycle/recovery/context/competitive work (docs/design.md ADR-0018 §4).
 
 ### 0.3.0 (2026-12-11, engineering preview)
 

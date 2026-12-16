@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -478,10 +479,12 @@ def test_one_grant_covers_any_number_of_apps_and_each_call_names_its_app(tmp_pat
     t = Tools(tmp_path, allow_write=False, device=device_grant({'serial': 'sim-1', 'apps': apps}), device_leases=tmp_path/'l')
     assert all(t.entries[n][0]['schema']['properties']['app']['enum'] == apps for n in ('device_screen', 'device_launch', 'device_audit'))
     class Dev:
-        package, used = PKG, []
+        package, used, serial = PKG, [], 'sim-1'
         async def use(s, p): s.used.append(p); s.package = p; return s
         async def launch(s, restart=False): pass
         async def key(s, obs, name): pass
+        async def observe(s, screenshot=False): return {'id': '1'*12, 'ts': 0, 'package': s.package, 'activity': 'Main', 'elements': []}
+        def in_app(s, o): return True
     t.device = d = Dev(); call = lambda name, **a: asyncio.run(t.invoke(Call('c', name, a)))
     try:
         r = call('device_launch'); assert r.code == 'INVALID_ARGUMENT' and 'name the app' in r.text and d.used == [], r.text
@@ -490,7 +493,7 @@ def test_one_grant_covers_any_number_of_apps_and_each_call_names_its_app(tmp_pat
         assert call('device_back', observation='0'*12).ok and d.used == [apps[2]], 'Back acts on the app last used'
     finally: t.device = None; asyncio.run(t.close())
 
-@pytest.mark.skipif(not (dev.SDK/'build-tools').is_dir() or not (Path.home()/'.local'/'jdk-17').is_dir() and not os.environ.get('JAVA_HOME'), reason='Android SDK build tools and a JDK are needed to build the fixture APK')
+@pytest.mark.skipif(not (dev.SDK/'build-tools').is_dir() or not (Path.home()/'.local'/'jdk-17').is_dir() and not os.environ.get('JAVA_HOME') or not shutil.which('zip'), reason='Android SDK build tools, a JDK and zip are needed to build the fixture APK')
 def test_install_refuses_a_build_of_another_package(tmp_path):
     out = tmp_path/'apk'; r = subprocess.run(['sh', str(Path(__file__).parent/'fixtures'/'android'/'notes'/'build.sh'), str(out)], capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, r.stderr[-500:]
@@ -629,11 +632,18 @@ def test_a_resume_without_budgets_continues_instead_of_repeating_the_same_stop(t
         assert r2['audit_id'] == r1['audit_id'] and r2['stats']['steps'] > 5
         # ADR-0017: the record lands in the workspace (rewritten on the resume), so a PRD cites it instead of retyping it
         assert set(r1['files'].values()) == set(r2['files'].values()) == {'written'}, r2['files']
-        ev = (tmp_path/'audit'/PKG/'EVIDENCE.md').read_text()
+        ev = (tmp_path/'audit'/PKG/'EVIDENCE.md').read_text(encoding='utf-8')
         assert re.search(r'^## S\d{2,} ·', ev, re.M) and (tmp_path/'audit'/PKG/'REFERENCE-PRD-1.md').is_file(), ev[:300]
         t.device = SimDevice(fail_at=4)  # a driver failure mid-audit reports the progress made, so repeats are told apart
         r3 = call()
-        assert r3.code == 'NETWORK_ERROR' and re.search(r'so far: \d+ steps, \d+ states; resume with the same audit_id', r3.text), r3.text
+        assert r3.code == 'NETWORK_ERROR' and re.search(r'so far: \d+ steps, \d+ states; its record so far is in .*EVIDENCE\.md.*; resume once with the same audit_id', r3.text), r3.text
+        # live: 53 recorded states stayed in SQLite after driver deaths, so the PRD called an app's reading plans UNKNOWN; the
+        # partial record and its screenshots are exported, and a second failure of the same audit says to stop resuming
+        aid = re.search(r'audit ([0-9a-f]{12}) so far', r3.text).group(1)
+        assert list((tmp_path/'audit'/PKG/'screens').glob('*.png'))
+        t.device = SimDevice(fail_at=1)
+        r4 = call(audit_id=aid)
+        assert r4.code == 'NETWORK_ERROR' and 'do not resume it again' in r4.text, r4.text
     finally: t.device = None; asyncio.run(t.close()); st.close()
 
 def test_an_action_that_kills_the_driver_is_not_retried_on_resume(tmp_path):
@@ -695,6 +705,28 @@ def test_tone_is_measured_as_coarse_families_without_exact_values():
     assert t == {'mode': 'dark', 'families': [('very dark muted blue', 100)]}
     assert D.tone(png(8, 8, (250, 250, 250)))['mode'] == 'light' and D.tone(b'not a png') is None and D.decodable(png(3, 2, (0, 0, 0))) == (3, 2)
 
+def test_build_tools_are_found_by_numeric_version_with_the_platform_suffix(tmp_path):
+    """ADR-0018 §15 (Windows CI): aapt2 is aapt2.exe and d8 is d8.bat there; '35.0.0' is newer than '9.0.0'."""
+    for v, f in (('9.0.0', 'aapt2'), ('35.0.0', 'aapt2.exe'), ('35.0.0', 'd8.bat')):
+        (tmp_path/'build-tools'/v).mkdir(parents=True, exist_ok=True); (tmp_path/'build-tools'/v/f).write_bytes(b'')
+    assert dev.build_tool('aapt2', tmp_path) == [tmp_path/'build-tools'/'35.0.0'/'aapt2.exe'] and dev.build_tool('d8', tmp_path)[0].name == 'd8.bat'
+    assert dev.build_tool('zipalign', tmp_path) == []
+
+def test_screen_checks_use_the_measured_density_and_system_bars():
+    """ADR-0018 §7: touch targets in dp from the device's own density (never an assumed one), unlabelled controls, controls
+    under a system bar, and content past the screen edge."""
+    els = [el('ImageButton', (0, 1500, 70, 1570), rid='x', flags=['clickable']), el('Button', (16, 100, 704, 200), 'Save', flags=['clickable']),
+           el('TextView', (20, 20, 300, 60), 'Clock-overlapping title'), el('TextView', (600, 300, 900, 340), 'Too wide')]
+    env = {**DISP, 'bars_px': {'status': [0, 0, 720, 64], 'navigation': [0, 1524, 720, 1612]}}
+    f = {(x['check'], x['element']) for x in D.screen_checks(els, env)}
+    assert f == {('touch-target', 'app:id/x'), ('label', 'app:id/x'), ('insets', 'app:id/x'), ('insets', 'Clock-overlapping title'), ('clipping', 'Too wide')}, f
+    assert not [x for x in D.screen_checks(els, {**env, 'density_dpi': 160}) if x['check'] == 'touch-target'], 'the same 70 px is 70 dp at 160 dpi'
+    assert D.screen_checks(els, None) is None, 'no measured density: no result, never a guess'
+    # ADR-0018 live false positives: a row scrolled to a 1 dp sliver, and a modal scrim over the whole top of the screen
+    xi = {**env, 'width_px': 1080, 'height_px': 2400, 'density_dpi': 440, 'bars_px': {'status': [0, 0, 1080, 93], 'navigation': [0, 2270, 1080, 2400]}}
+    live = [el('View', (40, 2268, 1033, 2271), 'Malachi 1/4', flags=['clickable']), el('View', (0, 0, 1080, 1400), label='Scrim', flags=['clickable'])]
+    assert D.screen_checks(live, xi) == [], D.screen_checks(live, xi)
+
 def test_scrolling_content_and_changing_labels_do_not_create_new_states():
     feed = el('RecyclerView', (0, 0, 720, 1384), rid='rv', flags=['scroll'])
     a = [feed, el('FrameLayout', (32, 100, 688, 400), rid='card', flags=['clickable'], label='Pray 0/2')] + SCREEN[7:12]
@@ -703,30 +735,61 @@ def test_scrolling_content_and_changing_labels_do_not_create_new_states():
     other_tab = [dict(e, flags=[f for f in e['flags'] if f != 'selected']) for e in SCREEN[7:12]]; other_tab[1]['flags'].append('selected')
     assert signature('Main', a) != signature('Main', [feed, a[1]] + other_tab)  # another tab is another state
 
+# ADR-0018: a non-Bible product (an expense tracker, tests/fixtures/expense) so the contract is tested on the PRD pair's ids
+EXP = Path(__file__).parent/'fixtures'/'expense'
+EXP_PRD1, EXP_PRD2 = (EXP/'PRD-1.md').read_text(encoding='utf-8'), (EXP/'PRD-2.md').read_text(encoding='utf-8')
+def expense_design(asset_rows): return (EXP/'DESIGN.md').read_text(encoding='utf-8').replace('{assets}', asset_rows)
+ROWS = {t: (v['light'], v['dark']) for t, v in D.tokens(expense_design('')).items()}
+
 def test_design_contract_gate_recomputes_claims_instead_of_trusting_them(tmp_path):
-    # stages 3-6 of the design pipeline: the bible-v2 run's DESIGN.md stated 12.6:1 for surface on bg (really 1.04:1)
-    rows = {'bg': ('#FAFAFA', '#121212'), 'surface': ('#FFFFFF', '#1E1E1E'), 'surface-alt': ('#F5F5F5', '#2A2A2A'), 'ink': ('#1D1D1D', '#E8E8E8'),
-            'ink-muted': ('#666666', '#AAAAAA'), 'brand': ('#2E7D32', '#81C784'), 'on-brand': ('#FFFFFF', '#1D1D1D'), 'accent': ('#C62828', '#EF9A9A'),
-            'success': ('#2E7D32', '#81C784'), 'danger': ('#C62828', '#EF9A9A'), 'outline': ('#767676', '#8A8A8A')}
-    table = '\n'.join(f'| {t} | {l} | {d} | use |' for t, (l, d) in rows.items())
-    good = f'## 2. Tokens\n{table}\n## 6. Screens\n### 6.1 Home (answers D01)\n- card\n### 6.2 Quiz [decided: TASK B2]\n## 9. Coverage\n| B1 | Home |\n| B2 | Quiz |\n'
-    task, prd = '- **B1 Home**\n- **B2 Quiz**\n', '### S01 · Main — D01 (state 1)\n'
-    res = tmp_path/'res'; src = tmp_path/'src'; src.mkdir()
-    for sub, i in (('values', 0), ('values-night', 1)):
-        (res/sub).mkdir(parents=True); (res/sub/'colors.xml').write_text(''.join(f'<color name="{t.replace("-", "_")}">{v[i]}</color>' for t, v in rows.items()))
-    (src/'Home.java').write_text('int c = Ui.color(this, R.color.brand);\n')
-    ok = D.contract(good, task, prd, res, src); assert ok['all_passed'] and ok['classification'] == 'all_mandatory_verified', ok
+    """ADR-0018 §2: the contract reads the PRD pair's R/SCR/BG ids and DESIGN.md sections by name; it recomputes every claim
+    (contrast, token use in Flutter code, asset files) and never passes a required check it did not run."""
+    import hashlib, subprocess, sys
+    app = tmp_path/'app'; lib = app/'lib'; (app/'assets').mkdir(parents=True); lib.mkdir()
+    art = png(8, 6, (200, 220, 200)); (app/'assets'/'empty.png').write_bytes(art)
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0h24v24z"/></svg>'; (app/'assets'/'mark.svg').write_bytes(svg)
+    sha = lambda b: hashlib.sha256(b).hexdigest()
+    rows = (f'| A-01 | empty state | SCR-01/empty | png | original-vector | original, MIT (this project) | assets/empty.png | {sha(art)} | same in both | decorative, excluded from semantics |\n'
+            f'| A-02 | brand mark | SCR-02 | svg | original-vector | original, MIT (this project) | assets/mark.svg | {sha(svg)} | ink token | label "Spendly" |\n'
+            '| A-03 | category glyphs | SCR-01 | icon font | icon-library:material-symbols | Apache-2.0 | - | - | follows ink | category name as label |')
+    good = expense_design(rows)
+    (lib/'theme.dart').write_text('\n'.join(f'const {t.replace("-", "_")} = (Color(0xFF{l[1:]}), Color(0xFF{d[1:]}));' for t, (l, d) in ROWS.items()))
+    (lib/'expenses.dart').write_text("Image.asset('assets/empty.png'); SvgPicture.asset('assets/mark.svg'); color: Tokens.brand\n")
+    ok = D.contract(good, EXP_PRD1, EXP_PRD2, src_dir=lib, root=app); assert ok['classification'] == 'PASS' and ok['all_passed'], ok
     bad = (good.replace('| surface | #FFFFFF | #1E1E1E | use |', '| surface | #FFFFFF | #1E1E1E | 12.6:1 (L) / 12.6:1 (D) |')
                .replace('| outline | #767676 | #8A8A8A | use |', '| outline | #E0E0E0 | #8A8A8A | unselected icons |')
-               .replace('(answers D01)', '(answers D07)').replace('| B2 | Quiz |\n', ''))
-    (src/'Quiz.java').write_text('v.setBackgroundColor(Color.parseColor("#FF0000"));\n')
-    r = D.contract(bad, task, prd, res, src)['criteria']
-    assert not r['G2-stated-contrast']['ok'] and 'surface (light) states 12.6:1, computed 1.04:1 on bg' in r['G2-stated-contrast']['error']
-    assert not r['G3-contrast']['ok'] and 'outline on surface (light) is 1.32:1' in r['G3-contrast']['error']
-    assert 'cites D07' in r['G4-traceability']['error'] and 'TASK B2' in r['G5-coverage']['error']
-    assert 'outline is #E0E0E0' not in r['G6-tokens-in-code']['error'] and 'DESIGN.md says #E0E0E0' in r['G6-tokens-in-code']['error']
-    assert 'Quiz.java:1' in r['G7-no-colour-literals']['error'] and r['G1-tokens']['ok']
-    assert D.contract(good, task, prd)['classification'] == 'partial'  # code not given: G6/G7 not checked, never passed
+               .replace('hierarchy: the amount field first, category chips second, Save last', 'amount, chips, Save')
+               .replace('| R-01 | SCR-02 |\n', '').replace('(R-01, R-02)', '(R-01, R-02, R-09)')
+               .replace('- imagery: one original empty-state illustration on SCR-01/empty, nothing decorative elsewhere', '- imagery: various'))
+    (lib/'quiz.dart').write_text('final c = Color(0xFFFF0000);\n'); (app/'assets'/'empty.png').write_bytes(art + b'x')
+    (app/'assets'/'mark.svg').write_bytes(svg.replace(b'<path', b'<image href="https://x.example/a.png"/><path'))
+    r = D.contract(bad, EXP_PRD1, EXP_PRD2, src_dir=lib, root=app); c = r['criteria']
+    assert r['classification'] == 'FAILED' and not r['all_passed']
+    assert 'surface (light) states 12.6:1, computed 1.04:1 on bg' in c['G2-stated-contrast']['error']
+    assert 'outline on surface (light) is 1.32:1' in c['G3-contrast']['error']
+    assert 'cites R-09' in c['G4-traceability']['error'] and 'SCR-02: the screen entry states no "hierarchy:"' in c['G4-traceability']['error']
+    assert 'R-01 (mandatory) is not in the DESIGN.md Coverage section' in c['G5-coverage']['error'] and 'R-03' not in c['G5-coverage']['error']
+    assert 'outline (light) #E0E0E0 is not defined in the Dart theme' in c['G6-tokens-in-code']['error']
+    assert 'quiz.dart:1' in c['G7-no-colour-literals']['error'] and 'theme.dart' not in c['G7-no-colour-literals']['error']
+    assert 'imagery: "various" is vague' in c['G8-visual-language']['error']
+    assert 'A-01: assets/empty.png sha256 is' in c['G9-assets']['error'] and "A-02: assets/mark.svg has unsafe or external SVG content" in c['G9-assets']['error']
+    # a seed colour alone (the ADR-0017 Bible run's theme) implements no token
+    (lib/'theme.dart').write_text('ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: brandSeed))\n'); (lib/'quiz.dart').unlink()
+    assert 'a seed colour alone' in D.contract(good, EXP_PRD1, EXP_PRD2, src_dir=lib, root=app)['criteria']['G6-tokens-in-code']['error']
+    # required checks that did not run never pass; unusable inputs block; the CLI exit code says which
+    assert D.contract(good, EXP_PRD1, EXP_PRD2)['classification'] == 'PARTIAL'
+    assert D.contract(good, EXP_PRD1, '# PRD-2\n')['classification'] == 'BLOCKED'
+    for f, t in (('d.md', good), ('p1.md', EXP_PRD1), ('p2.md', EXP_PRD2)): (tmp_path/f).write_text(t, encoding='utf-8')
+    run = lambda *x: subprocess.run([sys.executable, '-m', 'agent_harness.design', str(tmp_path/'d.md'), '--prd1', str(tmp_path/'p1.md'), '--prd2', str(tmp_path/'p2.md'), *x],
+                                    capture_output=True, text=True, env={**os.environ, 'PYTHONPATH': str(Path(D.__file__).parents[1])})
+    assert run().returncode == 2 and run('--src', str(lib), '--root', str(app)).returncode == 1
+    # assets: generated imagery needs a capability the harness does not grant; an unreferenced file never renders
+    gen = expense_design(f'| A-01 | hero | SCR-01 | png | generated:some-model | provider terms | assets/empty.png | {sha(art)} | - | decorative |')
+    errs = D.assets(gen, app, lib, {'SCR-01'})
+    assert any('generated imagery needs an authorized image-generation capability' in e for e in errs) and any('A-01: assets/empty.png sha256' in e for e in errs)
+    assert D.assets(expense_design(''), app, lib, {'SCR-01'})[0].startswith('Assets: no "| A-nn')
+    assert D.assets(expense_design('- none: operator decided a calculator needs no imagery; glyphs come from the platform'), app, lib, set()) == []
+    assert D.image_size(art) == ('png', 8, 6) and D.image_size(b'<svg/>') is None
 
 def test_target_prd_pair_maps_every_mandatory_requirement_and_keeps_unknowns_unknown():
     """ADR-0017 §5: PRD-1 decisions cite evidence or a rationale; unknown/excluded behaviour is never mandatory; every
@@ -780,8 +843,10 @@ def test_device_capture_saves_the_device_png_as_a_journaled_workspace_file(tmp_p
     from agent_harness.tools import Tools
     from agent_harness.types import Call
     class Cam(SimDevice):
+        installed_sha = 'b'*64
         async def observe(s, screenshot=False):
             o = await super().observe(screenshot); o['png'] = b'\x89PNG\r\n\x1a\n' + o['id'].encode(); return o
+        async def environment(s): return {**DISP, 'font_scale': 1.3, 'bars_px': {'status': [0, 0, 720, 64]}}
         async def close(s): pass
     ws = tmp_path/'ws'; ws.mkdir(); g = device_grant({'serial': 'sim-1', 'package': PKG})
     t = Tools(ws, device=g, device_leases=tmp_path/'l'); d = Cam(); d.stack = [{'name': 'Home'}]; t.device = d
@@ -790,6 +855,10 @@ def test_device_capture_saves_the_device_png_as_a_journaled_workspace_file(tmp_p
         r = asyncio.run(t.device_capture('prototype/screens/home.png', 'absent'))
         png = (ws/'prototype/screens/home.png').read_bytes()
         assert r.ok and png == b'\x89PNG\r\n\x1a\n' + d.last['id'].encode() and r.mutations[0]['before'] == 'absent'
+        # ADR-0018 §3: the journaled provenance the design gate trusts (bytes, observation, build, measured environment, findings)
+        p = r.observation; import hashlib
+        assert p['kind'] == 'device_capture' and p['sha256'] == hashlib.sha256(png).hexdigest() and p['observation'] == d.last['id'] and p['build'] == 'b'*64
+        assert p['env']['density_dpi'] == 320 and p['env']['font_scale'] == 1.3 and isinstance(p['findings'], list)
         assert asyncio.run(t.device_capture('prototype/screens/home.png', 'absent')).code == 'CONFLICT', 'never overwrites without the current hash'
         assert asyncio.run(t.device_capture('prototype/screens/home.txt', 'absent')).code == 'INVALID_ARGUMENT'
         d.stack = []  # the launcher is in front

@@ -41,7 +41,7 @@ def check(root):
                 if not p.is_file(): demoted.append((e['test_id'], f'evidence missing: {ev}')); st = 'UNVERIFIED'; break
                 d, want = _recorded(root, p, cache)
                 if want and hashlib.sha256(p.read_bytes()).hexdigest() != want:
-                    altered.append((e['test_id'], f'evidence differs from {d.relative_to(root)}/SHA256SUMS: {p.relative_to(d).as_posix()}')); st = 'UNVERIFIED'; break
+                    altered.append((e['test_id'], f'evidence differs from {d.relative_to(root).as_posix()}/SHA256SUMS: {p.relative_to(d).as_posix()}')); st = 'UNVERIFIED'; break
                 m = _member(p, ref[1], bundles) if len(ref) > 1 and p.suffix == '.json' else None
                 if m == 'missing': demoted.append((e['test_id'], f'evidence missing: {ev}')); st = 'UNVERIFIED'; break
                 if m == 'altered': altered.append((e['test_id'], f'bundle member differs from its recorded digest: {ev}')); st = 'UNVERIFIED'; break
@@ -58,10 +58,10 @@ def ownership(root, files):
     """Q08: a SHA256SUMS edited together with its evidence is invisible to the digest check; only the version recorded
     in git history is owned. {manifest: committed | modified since commit | untracked | unknown (no git repository)}."""
     git = lambda *a: subprocess.run(['git', '-C', str(root), *a], capture_output=True, text=True)
-    if git('rev-parse', '--is-inside-work-tree').returncode != 0: return {str(f.relative_to(root)): 'unknown (no git repository)' for f in files}
+    if git('rev-parse', '--is-inside-work-tree').returncode != 0: return {f.relative_to(root).as_posix(): 'unknown (no git repository)' for f in files}
     out = {}
     for f in files:
-        rel = str(f.relative_to(root))
+        rel = f.relative_to(root).as_posix()  # one key on every OS (Windows CI saw docs\\evidence\\…)
         out[rel] = 'untracked' if git('ls-files', '--error-unmatch', rel).returncode else 'modified since commit' if git('diff', '--quiet', 'HEAD', '--', rel).returncode else 'committed'
     return out
 

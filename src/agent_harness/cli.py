@@ -7,6 +7,9 @@ from .kernel import FOLLOW_UP
 from . import providers
 
 EXIT={'checks_passed':0,'unverified':3,'paused':4}
+# ADR-0018: with an objective its own outcome decides the exit code; a segment that ended 'unverified' while the objective is
+# blocked (e.g. a prototype that failed readiness twice) must not read as a finished task
+OBJECTIVE_EXIT={'verified':0,'complete_unverified':3,'awaiting_approval':4,'paused':4}
 
 def parser():
     p=argparse.ArgumentParser(description='Python-first agent harness (engineering preview). Without a task on a terminal: interactive conversation.',
@@ -61,7 +64,7 @@ def parser():
     p.add_argument('--objective-segments',type=int,default=10,metavar='N',help='Objective: most execution segments (default 10)')
     p.add_argument('--objective-requests',type=int,metavar='N',help='Objective: cumulative provider requests (retries included) over all segments')
     p.add_argument('--objective-repairs',type=int,metavar='N',help='Objective: cumulative repair messages (failed checks returned to the model)')
-    p.add_argument('--objective-gate',action='append',default=[],metavar='ROLE=PATH',help='Objective: stop for a design decision when the prototype stage finishes; binds prd1, prd2, prototype, screenshots (required) and design, limitations (ADR-0017)')
+    p.add_argument('--objective-gate',action='append',default=[],metavar='ROLE=PATH',help='Objective: stop for a design decision when the prototype stage finishes; binds prd1, prd2, design, prototype, screenshots, source (required) and limitations, verification (ADR-0017, ADR-0018)')
     p.add_argument('--design',choices=['approve','reject','revise'],help='With --resume RUN_ID: your decision on the prototype awaiting approval (reject/revise need --note)')
     p.add_argument('--note',default='',help='With --design: what to change, or remarks recorded with the approval')
     p.add_argument('--message',metavar='TEXT',help='With --resume: continue a finished or blocked run with this operator message (e.g. after the operator fixed the device)')
@@ -91,6 +94,10 @@ def message(a):
     if a.pause_after_turns is not None: msg['pause_after_turns']=a.pause_after_turns
     if a.approval and not a.resume: raise ValueError('--approve/--deny are decisions for --resume RUN_ID')
     if a.approval: msg['approval']=a.approval
+    if a.resume or a.recover:  # these were dropped silently on resume: the Service now refuses a value that differs from the run's
+        fixed={k:getattr(a,k) for k in ('max_turns','max_calls','max_seconds','max_tokens','context_window','max_output','max_images','reasoning_effort') if getattr(a,k) is not None}
+        if fixed: msg['fixed']=fixed
+        if a.context_target is not None: msg['context_target']=a.context_target  # may change: pruning only (cost control)
     if a.design:
         if not a.resume: raise ValueError('--design is a decision for --resume RUN_ID')
         return {'op':'continue','run_id':a.resume,'design_decision':{'decision':a.design,'note':a.note},**msg}
@@ -166,9 +173,16 @@ async def run(a,provider_factory=default_provider):
             print(json.dumps({k:v for k,v in reply.items() if k not in ('event','id')},indent=2))
             return 0 if reply.get('undo_ok',True) else 1
         print(f'run_id={reply["run_id"]}'+(' (waiting for the model; reasoning is not shown and can take a minute)' if getattr(a,'quiet',False) else ''),file=sys.stderr,flush=True)
+        if msg['op']=='start':  # ADR-0018: the ADR-0017 prototype run silently had no skills (its state dir had no catalog)
+            sk=(svc.state.load(reply['run_id'])[1].get('policy') or {}).get('skills') or {}
+            print(f"skills offered: {', '.join(sk) if sk else 'NONE'}"+('' if sk or a.no_skills else f' (no approved skill in {Path(a.state_dir).expanduser()/"skills.json"})'),file=sys.stderr,flush=True)
         await asyncio.gather(svc.active,return_exceptions=True)
-        status=next(m for m in reversed(replies) if m.get('event')=='finished')['status']
-        print(); return EXIT.get(status,1)
+        done=next(m for m in reversed(replies) if m.get('event')=='finished')
+        if done.get('objective'):
+            st,data=svc.state.load(reply['run_id']) if getattr(svc,'state',None) else (None,{})
+            print(f"\n[objective {done['objective']}: {((data or {}).get('objective_state') or {}).get('stop_reason') or ''}]",file=sys.stderr,flush=True)
+            print(); return OBJECTIVE_EXIT.get(done['objective'],1)
+        print(); return EXIT.get(done['status'],1)
     finally: await svc.close()
 
 def main():

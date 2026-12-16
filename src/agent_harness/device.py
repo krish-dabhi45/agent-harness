@@ -28,6 +28,7 @@ def host_maestro_clients():
             if 'maestro' in cmd: out.append(int(p.name))
     return out
 TEXT_OK = re.compile(r'^[A-Za-z0-9 ._@-]{1,64}$')  # adb `input text` goes through the device shell: no metacharacters
+ROUTE_OK = re.compile(r'/[A-Za-z0-9_./-]{0,63}')  # same reason: a launch route reaches the device shell
 PACKAGE = re.compile(r'[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+')
 KEYS = {'back': 'KEYCODE_BACK', 'enter': 'KEYCODE_ENTER'}
 # In-app ad units (native ads in lists): marked by ad-SDK resource ids or ad labels. An element that is one, or contains one
@@ -167,6 +168,13 @@ def parse_focus(text):
     return (pkg, act.rsplit('.', 1)[-1]) if act else (None, pkg)  # no '/': a system window (e.g. NotificationShade)
 
 # ───────────── lease ─────────────
+def build_tool(name, sdk=None):
+    """[path] of the SDK build tool `name` in the newest build-tools version that has it (numeric order: 35.0.0 after 9.0.0),
+    with the platform's executable suffix (Windows: aapt2.exe, d8.bat)."""
+    ver = lambda p: tuple(int(x) if x.isdigit() else -1 for x in re.split(r'[.-]', p.parent.name))
+    found = [p for ext in ('', '.exe', '.bat') for p in Path(sdk or SDK).glob(f'build-tools/*/{name}{ext}') if p.is_file()]
+    return sorted(found, key=ver)[-1:]
+
 class Lease:
     """Exclusive, run-owned claim on one device serial. flock/msvcrt lock: released by the OS when the holder dies (no stale lease)."""
     def __init__(self, directory, serial, owner):
@@ -334,8 +342,9 @@ class AndroidDevice:
                 try: h, err = await self._inspect()
                 except TimeoutError: h, err = None, 'inspect_screen timed out after restart'
             if h is None: raise DeviceError('UNAVAILABLE', f'screen read failed: {(err or "")[:300]}')
-            # one round trip: the stale-target check (boot id) and the foreground window
-            q = 'cat /proc/sys/kernel/random/boot_id; dumpsys window | grep -m1 mCurrentFocus'
+            # one round trip: the stale-target check (boot id) and the foreground window. `displays` only: plain `dumpsys window`
+            # starts with the LAST ANR snapshot (live CPH2471: an old ANR of another app reported it as the foreground for hours)
+            q = 'cat /proc/sys/kernel/random/boot_id; dumpsys window displays | grep -m1 mCurrentFocus'
             try: out = await self._sh(q, check=False)
             except DeviceError as e:  # read-only: one retry (a busy emulator can stall one adb call); actions are never retried
                 if e.code != 'TIMEOUT': raise
@@ -410,7 +419,7 @@ class AndroidDevice:
         """Install a build of the granted app only: the APK's package name (read with aapt2) must equal the grant's.
         Plain `adb install -r` (an update: app data kept): no runtime permissions granted (-g), no downgrade (-d), no test-only
         flag override. clean=True uninstalls first (app data LOST); only the operator-approved device_clean_install passes it."""
-        aapt2 = sorted(SDK.glob('build-tools/*/aapt2'))
+        aapt2 = build_tool('aapt2')
         if not aapt2: raise DeviceError('DEPENDENCY_MISSING', f'aapt2 not found under {SDK}/build-tools; cannot verify the APK before installing')
         p = await asyncio.create_subprocess_exec(str(aapt2[-1]), 'dump', 'packagename', str(apk), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         out, err = await asyncio.wait_for(p.communicate(), 60)
@@ -432,6 +441,19 @@ class AndroidDevice:
         self.app_version = re.findall(r'(versionCode=\S+|lastUpdateTime=[^\n]+)', await self._sh(f'dumpsys package {self.package}'))[:2]
         self.stats['actions'] += 1; self.last = None
         return self.app_version
+
+    async def environment(self):
+        """ADR-0018 §7: the rendering environment measured from the device (never assumed): display px and dpi, font scale,
+        animator scale (0 = reduce motion), night mode, enabled accessibility services and the system bar frames in px."""
+        out = await self._sh('settings get system font_scale; settings get global animator_duration_scale; cmd uimode night; '
+                             'settings get secure enabled_accessibility_services; dumpsys window displays | grep "InsetsSource type="', check=False)
+        lines = out.splitlines() + [''] * 4
+        num = lambda s: float(s) if re.fullmatch(r'\d+(?:\.\d+)?', s.strip()) else None
+        bars = {}
+        for kind, *b in re.findall(r'InsetsSource type=(?:ITYPE_)?(STATUS_BAR|NAVIGATION_BAR|statusBars|navigationBars)\S* frame=\[(\d+),(\d+)\]\[(\d+),(\d+)\] visible=true', out):
+            bars.setdefault('status' if kind.lower().startswith('status') else 'navigation', [int(v) for v in b])
+        return {**(self.display or {}), 'font_scale': num(lines[0]), 'animator_scale': num(lines[1]), 'night': (re.search(r'Night mode: (\w+)', lines[2]) or [None, None])[1],
+                'a11y_services': [s for s in lines[3].strip().split(':') if s and s != 'null'], 'bars_px': bars}
 
     async def screenshot(self): return await self._adb('exec-out', 'screencap', '-p', timeout=30)
 
@@ -458,15 +480,26 @@ class AndroidDevice:
                 return True
         raise DeviceError('UNAVAILABLE', f'device {self.serial} disconnected and did not come back within {RECONNECT_WAIT if wait is None else wait}s: check its USB cable and mode')
 
-    async def launch(self, restart=False):
-        """Start the authorized app's launcher activity (force-stopping it first when restart)."""
+    async def installed_build(self):
+        """SHA-256 of the installed APK as the device holds it (an `adb install` of one APK stores the same bytes as base.apk),
+        or None for split or unreadable installs. Identifies the build after a harness restart, when no install ran yet."""
+        out = await self._sh(f'pm path {self.package}', check=False)
+        paths = [x.split(':', 1)[1].strip() for x in out.splitlines() if x.startswith('package:')]
+        if len(paths) != 1 or not re.fullmatch(r'[\w./=~+-]+', paths[0]): return None
+        h = (await self._sh(f'sha256sum {paths[0]}', check=False)).split()
+        return h[0] if h and re.fullmatch(r'[0-9a-f]{64}', h[0]) else None
+
+    async def launch(self, restart=False, route=None):
+        """Start the authorized app's launcher activity (force-stopping it first when restart). route: the Flutter initial
+        route (intent extra "route", read by FlutterActivity), so a prototype opens directly on one screen state."""
         act = (await self._sh(f'cmd package resolve-activity --brief -c android.intent.category.LAUNCHER {self.package}')).strip().splitlines()[-1]
         if not act.startswith(self.package + '/'): raise DeviceError('NOT_FOUND', f'{self.package} has no launcher activity')
-        if restart: await self._sh(f'am force-stop {self.package}')
+        if route is not None and not ROUTE_OK.fullmatch(route): raise DeviceError('INVALID_ARGUMENT', f'route {route!r}: "/" then letters, digits, _ . / - (at most 64)')
+        if restart or route is not None: await self._sh(f'am force-stop {self.package}')  # an initial route applies only to a new activity
         # A sleeping or swipe-locked screen hides the app (found live, ADR-0015). Wake it and dismiss a non-secure lock and
         # the notification shade; a PIN/pattern lock is never bypassed (its prompt stays and the app is reported not in front).
         await self._sh('input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; cmd statusbar collapse', check=False)
-        await self._sh(f'am start -W -n {act}', timeout=60); self.stats['actions'] += 1; self.last = None
+        await self._sh(f'am start -W -n {act}' + (f' --es route {route}' if route else ''), timeout=60); self.stats['actions'] += 1; self.last = None
 
     async def close(self):
         try:

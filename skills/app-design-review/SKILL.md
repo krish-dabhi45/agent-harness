@@ -1,9 +1,9 @@
 ---
 name: app-design-review
-description: Evidence-only review of an Android prototype or app against PRD-1, PRD-2 and DESIGN.md (production also against the approved prototype screenshots) - objective checks first, then a scored rubric where every score cites a screenshot and an element line. Load when reviewing or self-checking screens.
+description: Evidence-only review of a mobile prototype or app against PRD-1, PRD-2 and DESIGN.md (production also against the approved prototype screenshots) - harness-measured objective checks first, then the eight-dimension rubric where every score cites a capture and an element line, with actionable findings. Load when reviewing or self-checking screens.
 license: MIT (see ../LICENSE; adapted from app-factory app-qa sections 7-8 by Krish Dabhi, MIT)
 metadata:
-  version: 2.0.0
+  version: 3.2.0
 ---
 
 # Reviewing an app's design
@@ -13,29 +13,31 @@ screenshot area it refers to. A model's score is judgement, not proof: report it
 
 ## 1. Reach every screen and state
 
-For each screen and state in PRD-2's inventory, reach it on the device through the app's own navigation, then capture it with
-`device_screen` and `screenshot: true`. Capture these states as well, when the app has them:
-- empty, for example no bookmarks;
-- filled;
-- selected or checked;
-- error.
+For each screen and state in PRD-2's inventory (`SCR-nn` and its states), reach it on the device through the app's own
+navigation (or its `/SCR-nn-<state>` launch route), then `device_capture` it (file `SCR-nn-<state>.png`): the result carries the
+image, so judge it there (a capture taken earlier: `read_image`, at most 4 per request); `device_screen` gives its elements. A score for a screen you did not see is not filed.
+Capture these states as well, when the app has them: empty, filled, selected, error, loading. A screen you cannot reach is a
+**major** finding. A control that only announces itself (a "prototype" message, no destination) is a **major** finding.
 
-A screen you cannot reach is a **major** finding.
+Environment variations are set by the operator, never by you (no adb): when the operator provides them, capture Home and the
+most content-heavy screen in dark appearance and at a large font scale. Each capture record holds the measured environment.
 
-## 2. Objective checks (from the element list; no judgement)
+## 2. Objective checks (measured; no judgement)
 
-Check each of these per screen and record the result:
+`device_capture` returns the harness's findings for each screen, computed from the device's own density and system bar
+frames: `touch-target` (under 48 dp), `label` (tappable without text or label), `insets` (under a system bar), `overlap`
+(covered control), `clipping` (past the screen edge). Never recompute them with an assumed density. Then check:
 
 | Check | Rule | Severity if broken |
 |---|---|---|
-| O1 touch target | every clickable element is at least 48×48 dp. px ÷ (density ÷ 160); CPH2471 has density 320, so ÷ 2 | major |
-| O2 label | every clickable element has text or a content description | major |
-| O3 inside the screen | no element's bounds extend past the screen width or under the system bars; a navigation bar sits directly above the system navigation area, not mid-screen | major |
-| O4 required labels | every TASK/PRD-1 label for this screen appears in the element list (case ignored) | critical |
-| O5 contrast | each text/background token pair in DESIGN.md is at least 4.5:1 (body) or 3:1 (large text, icons); compute it from the hex values | major |
-| O6 discoverability | every mandatory PRD-1 ID mapped to this screen can be reached and used from it as PRD-2 describes | major |
-| O7 back | Back from this screen returns to the screen it came from, with data intact | major |
-| O8 direction | forward chevrons and arrows point the way navigation goes; check the screenshot | minor |
+| O4 required labels | every PRD-1 label for this screen appears in the element list (case ignored) | critical |
+| O5 contrast | the design contract (`python3 -m agent_harness.design`) passes G2/G3; colours on screen come from the tokens | major |
+| O6 discoverability | every mandatory `R-nn` mapped to this screen can be reached and used from it as PRD-2 describes | major |
+| O7 back | system Back returns to the screen it came from, with data intact | major |
+| O8 direction | chevrons and arrows point the way navigation goes | minor |
+| O9 assets | each DESIGN.md asset placed on this screen is visible in the capture, in both appearances | major |
+| O10 text scale | at the large font scale nothing is clipped or overlapping (only when the operator provided that capture) | major |
+| O11 platform | navigation, back, sheets and icons follow the target platform (`android-app-build` references) | major |
 
 ## 3. Rubric (judgement, each score with evidence)
 
@@ -56,7 +58,16 @@ example "obs 3f2a… home: three progress tiles share one row, 104 dp each, labe
 - every dimension at least 3;
 - no open critical or major finding.
 
-A model-only review cannot certify "studio quality". Say that an independent human review is required.
+A visual score needs the image: if the captures were not given to you as image input, the rubric is **blocked**, not scored.
+A review by the model that built the screens is a **self-check**; only a review by another model or a human, recorded as such,
+is the independent review the release needs. A model-only review never certifies "studio quality".
+
+Judge each capture as a senior designer would, beside the reference screenshot its DESIGN.md entry names (`reference:`):
+- **Hierarchy:** one dominant element; squint at the capture and the main task still stands out.
+- **Colour roles:** colour sits on surfaces that mean something (category, state, hero), not only on a label; a screen of one ink on one ground is a finding.
+- **Honest content:** every number has its label or unit; nothing shown twice; no raw data copied from the reference.
+- **Our words:** no title or label copied from the reference (the capture's `copied-text` finding).
+- **Improvement:** the DESIGN.md `improve:` line is visible in the capture; if not, that is a **major** finding.
 
 ## 4. Comparison
 
@@ -74,9 +85,9 @@ A model-only review cannot certify "studio quality". Say that an independent hum
 
 ## 5. Findings format
 
-Write one line per finding in `REVIEW.md`:
+One line per finding in `REVIEW.md` beside DESIGN.md (self-check; every capture file appears at least once, `pass | <file> | <what you checked>` when it has no finding) or the file the operator names (independent review):
 
-`<critical|major|minor> | <screen> | <check or dimension> | <what is wrong> | obs <id> | <fix>`
+`<critical|major|minor> | SCR-nn/<state> | <capture file> | <check or dimension> | observed: <what is wrong> | repair: <the change required> | obs <id>`
 
-Fix critical and major findings before finishing. Then reinstall, re-capture the screen and close each finding, citing
-the new observation id.
+Fix critical and major findings before finishing (at most the repair rounds the objective allows). Then reinstall,
+re-capture the screen and close each finding, citing the new capture file and observation id.
