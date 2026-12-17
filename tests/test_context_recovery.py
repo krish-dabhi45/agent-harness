@@ -14,7 +14,7 @@ def run(coro): return asyncio.run(coro)
 
 def _objective_run(tmp_path, turns, window=12000):
     ws = tmp_path/'ws'; ws.mkdir()
-    (ws/'PRD-1.md').write_text((EXPENSE/'PRD-1.md').read_text(encoding='utf-8'))
+    (ws/'PRD-1.md').write_text((EXPENSE/'PRD-1.md').read_text(encoding='utf-8'), encoding='utf-8')  # Windows: not the code page
     for i in range(12): (ws/f'f{i}.txt').write_text(''.join(f'F{i}-{n} ' + 'x' * 40 + '\n' for n in range(120)))
     p = fixture(tmp_path, turns); s = State(tmp_path/'s.db'); t = Tools(ws, blobs=tmp_path/'b')
     k = Kernel(p, t, s, max_turns=60, context={'window': window, 'max_output': None, 'source': 'test'})

@@ -2,6 +2,7 @@
 no image was ever looked at (0 read_image in 732 requests), no direction was rendered, and the screens copied the reference's
 words while dropping its colour and imagery (0-8 % coloured, one hue)."""
 import asyncio, re
+import pytest
 from types import SimpleNamespace
 from agent_harness import design as D, objective as O
 from agent_harness.tools import Tools
@@ -134,3 +135,18 @@ def test_one_screen_context_is_compiled_from_the_bound_documents_and_the_journal
         assert asyncio.run(t.invoke(Call('c', 'screen_context', {'screen': 'SCR-99'}))).code == 'NOT_FOUND'
         assert 'screen_context' not in t.policy()['tools'], 'runs created before it still resume'
     finally: asyncio.run(t.close())
+
+def test_sixteen_bit_screenshots_decode_like_eight_bit():
+    """CI 2026-12-17: the iOS simulator writes 16-bit RGBA PNGs; the harness read none of them (Android writes 8-bit)."""
+    import struct, zlib
+    w, h = 3, 2
+    def png(depth, rows):
+        chunk = lambda k, d: struct.pack('>I', len(d)) + k + d + struct.pack('>I', zlib.crc32(k + d) & 0xffffffff)
+        return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, depth, 6, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(b''.join(rows))) + chunk(b'IEND', b'')
+    px = [[(200, 30, 10), (0, 120, 250), (90, 90, 90)], [(1, 2, 3), (250, 250, 250), (60, 180, 60)]]
+    c16 = lambda c: b''.join(struct.pack('>H', v * 257) for v in (*c, 255))  # 16-bit channel = 8-bit value * 257
+    raw16 = [b'\x00' + b''.join(c16(c) for c in px[0])]
+    row = b''.join(c16(c) for c in px[1]); bpp = 8  # second row with the Sub filter, so 16-bit pixel strides are exercised
+    raw16.append(b'\x01' + bytes((row[i] - (row[i - bpp] if i >= bpp else 0)) & 255 for i in range(len(row))))
+    assert D.png_rgb(png(16, raw16), step=1) == (w, h, [c for r in px for c in r])
+    with pytest.raises(ValueError, match='unsupported'): D.png_rgb(png(4, raw16), step=1)

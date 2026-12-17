@@ -11,15 +11,16 @@ from collections import Counter
 
 # ── screenshot tone ──
 def png_rgb(data, step=4):
-    """(width, height, [(r, g, b), ...]) sampling every `step`-th pixel of every `step`-th row. 8-bit RGB/RGBA, not interlaced."""
+    """(width, height, [(r, g, b), ...]) sampling every `step`-th pixel of every `step`-th row. 8- or 16-bit RGB/RGBA, not
+    interlaced; 16-bit channels are read by their high byte (the iOS simulator writes 16-bit RGBA screenshots, CI 2026-12-17)."""
     if data[:8] != b'\x89PNG\r\n\x1a\n': raise ValueError('not a PNG')
     pos, idat, w = 8, [], None
     while pos < len(data):
         n, kind = struct.unpack('>I4s', data[pos:pos+8]); body = data[pos+8:pos+8+n]; pos += 12 + n
         if kind == b'IHDR':
             w, h, depth, ctype, _, _, inter = struct.unpack('>IIBBBBB', body)
-            if depth != 8 or ctype not in (2, 6) or inter: raise ValueError('unsupported PNG format')
-            bpp = 3 if ctype == 2 else 4
+            if depth not in (8, 16) or ctype not in (2, 6) or inter: raise ValueError('unsupported PNG format')
+            cw = depth // 8; bpp = (3 if ctype == 2 else 4) * cw  # bytes per channel, bytes per pixel
         elif kind == b'IDAT': idat.append(body)
         elif kind == b'IEND': break
     if w is None: raise ValueError('PNG has no header')
@@ -36,7 +37,7 @@ def png_rgb(data, step=4):
                 a, b, c = (line[i-bpp] if i >= bpp else 0), prev[i], (prev[i-bpp] if i >= bpp else 0)
                 p = a + b - c; pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
                 line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
-        if y % step == 0: out += [tuple(line[x:x+3]) for x in range(0, stride, bpp*step)]
+        if y % step == 0: out += [tuple(line[x:x+3*cw:cw]) for x in range(0, stride, bpp*step)]
         prev = line
     return w, h, out
 

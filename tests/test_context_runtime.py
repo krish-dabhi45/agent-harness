@@ -37,10 +37,10 @@ def test_writes_need_no_hash_from_the_model_but_never_overwrite_what_it_did_not_
     finally: run(t.close())
 
 def test_a_command_that_changes_a_seen_file_is_reported_and_tracked(tmp_path):
-    (tmp_path/'a.txt').write_text('one\ntwo\n'); t = Tools(tmp_path)
+    (tmp_path/'a.txt').write_bytes(b'one\ntwo\n'); t = Tools(tmp_path)  # bytes: Windows text mode writes \r\n
     try:
         run(t.invoke(Call('c', 'read_file', {'path': 'a.txt'})))
-        (tmp_path/'a.txt').write_text('one\nTWO\n'); os.utime(tmp_path/'a.txt', ns=(1, 1))
+        (tmp_path/'a.txt').write_bytes(b'one\nTWO\n'); os.utime(tmp_path/'a.txt', ns=(1, 1))
         assert t._recheck() == [f'a.txt sha256={sha(b"one\nTWO\n")[:12]}']
         assert run(t.invoke(Call('c', 'edit_file', {'path': 'a.txt', 'old_text': 'TWO', 'new_text': '2'}))).ok, 'an exact edit works on the new revision'
         assert run(t.invoke(Call('c', 'write_file', {'path': 'a.txt', 'content': 'z'}))).code == 'CONFLICT', 'the command\'s text was not shown: no blind overwrite'
@@ -121,7 +121,7 @@ def test_a_failed_context_rewrite_restores_the_whole_previous_state(tmp_path):
     s.close()
 
 def test_the_gate_checks_are_tools_so_no_run_needs_the_harness_source(tmp_path):
-    for f in ('PRD-1.md', 'PRD-2.md', 'DESIGN.md'): (tmp_path/f).write_text((EXPENSE/f).read_text(encoding='utf-8'))
+    for f in ('PRD-1.md', 'PRD-2.md', 'DESIGN.md'): (tmp_path/f).write_text((EXPENSE/f).read_text(encoding='utf-8'), encoding='utf-8')
     t = Tools(tmp_path)
     try:
         r = run(t.invoke(Call('c', 'validate_prd', {'prd1': 'PRD-1.md', 'prd2': 'PRD-2.md'})))
@@ -133,7 +133,7 @@ def test_the_gate_checks_are_tools_so_no_run_needs_the_harness_source(tmp_path):
 
 def test_a_resumed_run_rebuilds_what_the_model_saw_from_its_journal(tmp_path):
     from types import SimpleNamespace
-    (tmp_path/'a.txt').write_text('one\ntwo\n'); rev = sha(b'one\ntwo\n')
+    (tmp_path/'a.txt').write_bytes(b'one\ntwo\n'); rev = sha(b'one\ntwo\n')
     rows = [{'ok': True, 'mutations': [], 'observation': {'kind': 'file_read', 'path': 'a.txt', 'revision': rev, 'start': 1, 'end': 2, 'lines': 2}}]
     t = Tools(tmp_path); t.history_source = (SimpleNamespace(actions=lambda rid: rows), 'r', {})
     try:
