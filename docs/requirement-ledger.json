@@ -1409,7 +1409,7 @@
   "evidence_ids": [
    "docs/evidence/phase4-web.json#pytest.txt"
   ],
-  "observed": "test_w01_w04_w05_…[json] and [sse] with recorded Exa/Parallel payloads",
+  "observed": "test_w01_w04_w05_\u2026[json] and [sse] with recorded Exa/Parallel payloads",
   "environment": "docs/evidence/phase4-web.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline: recorded real MCP payloads replayed through the MCP SDK; mock HTTP for direct fetch",
@@ -1762,7 +1762,7 @@
   "evidence_ids": [
    "docs/evidence/phase4-device.json#backends.json"
   ],
-  "observed": "Maestro 2.11.0 via mcp 2.3.0 (protocol 2025-11-25): cold 6.7 s, warm p50 106 ms, tap→screen 1.8 s, recovery 6.3 s; mobile-mcp 1.0.10 2.3 s/150 ms/2.5 s/1.05 s; uiautomator dump warm 2,154 ms. Maestro kept.",
+  "observed": "Maestro 2.11.0 via mcp 2.3.0 (protocol 2025-11-25): cold 6.7 s, warm p50 106 ms, tap\u2192screen 1.8 s, recovery 6.3 s; mobile-mcp 1.0.10 2.3 s/150 ms/2.5 s/1.05 s; uiautomator dump warm 2,154 ms. Maestro kept.",
   "environment": "docs/evidence/phase4-device.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "live: emulator",
@@ -1823,7 +1823,7 @@
    "docs/evidence/phase4-device.json#audit-eval.json",
    "docs/evidence/phase4-device.json#cli-audit.json"
   ],
-  "observed": "3/3 runs completed on the notes fixture: screens 6/6, transitions 14/14, no false positives, 0 denied actions executed (app log), 0 model calls, 46 interactions, 131–169 s.",
+  "observed": "3/3 runs completed on the notes fixture: screens 6/6, transitions 14/14, no false positives, 0 denied actions executed (app log), 0 model calls, 46 interactions, 131\u2013169 s.",
   "environment": "docs/evidence/phase4-device.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "live: emulator + fixture app with independent ground truth",
@@ -2172,7 +2172,7 @@
    "docs/evidence/adr0014.json#impeccable-native-package.json",
    "docs/evidence/adr0013.json#skills-check.json"
   ],
-  "observed": "ADR-0014: ehmo platform-design-skills MIT licence vendored unmodified (commit 38dad6e1, sha256 1126322e…) and included as LICENSE-platform-design-skills; package rebuilt twice with the same digest tree:6896c549…42e0 (supersedes ADR-0013 digest).",
+  "observed": "ADR-0014: ehmo platform-design-skills MIT licence vendored unmodified (commit 38dad6e1, sha256 1126322e\u2026) and included as LICENSE-platform-design-skills; package rebuilt twice with the same digest tree:6896c549\u202642e0 (supersedes ADR-0013 digest).",
   "environment": "docs/evidence/adr0013.json#environment.txt",
   "timestamp": "2026-12-10",
   "source_type": "offline",
@@ -3242,6 +3242,281 @@
   "timestamp": "2026-12-15",
   "source_type": "none",
   "blocker": "frozen tasks, authorized access to the comparison products",
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-CONTEXT",
+  "test_id": "ADR19-BASELINE-MEASURED",
+  "expected": "last-run waste measured from the genuine journal, request-level",
+  "status": "PASSED",
+  "implementation_refs": [
+   "docs/evidence/adr0019/measure.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0019.json#baseline-metrics.json",
+   "docs/evidence/adr0019.json#waste-classification.json"
+  ],
+  "observed": "130.8M tokens, 1,311 requests, 46.0 % waste counting each request once; several operator figures refuted (see bundle).",
+  "environment": "docs/evidence/adr0019.json#pytest-after.txt",
+  "timestamp": "2026-12-17",
+  "source_type": "journal replay (live runs 0eed2027, 81925438)",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-TOOLS",
+  "test_id": "ADR19-REVISIONS",
+  "expected": "the model never manages SHA-256 for ordinary edits; no blind overwrite",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/tools.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0019.json#pytest-after.txt"
+  ],
+  "observed": "expected_sha256 optional; conflicts answer with text or diff; command changes tracked; resume rebuilds from journal; IDE dirty guard fixed without index.",
+  "environment": "docs/evidence/adr0019.json#pytest-after.txt",
+  "timestamp": "2026-12-17",
+  "source_type": "offline (DETERMINISTIC tests)",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-TOOLS",
+  "test_id": "ADR19-BATCH-ORDER",
+  "expected": "read-edit-read in one batch observes the edit",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/kernel.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0019.json#pytest-after.txt"
+  ],
+  "observed": "keys computed in batch order; reads after the last change keyed after the batch.",
+  "environment": "docs/evidence/adr0019.json#pytest-after.txt",
+  "timestamp": "2026-12-17",
+  "source_type": "offline (DETERMINISTIC tests)",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-CONTEXT",
+  "test_id": "ADR19-EVIDENCE-REUSE",
+  "expected": "no refusal/history round trips after pruning; cached answers are not progress",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/kernel.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0019.json#pytest-after.txt"
+  ],
+  "observed": "pruned reads run again; in-context repeats refused without history hints; REPEATED never progress; policy digest in cache key.",
+  "environment": "docs/evidence/adr0019.json#pytest-after.txt",
+  "timestamp": "2026-12-17",
+  "source_type": "offline (DETERMINISTIC tests)",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-CONTEXT",
+  "test_id": "ADR19-WORKING-KNOWLEDGE",
+  "expected": "requirements, operator decisions and run facts survive compaction",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/kernel.py",
+   "src/agent_harness/providers.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0019.json#pytest-after.txt"
+  ],
+  "observed": "deterministic block after pruning (chat and fixture providers); completed-stage skills prunable; rollback restores full state.",
+  "environment": "docs/evidence/adr0019.json#pytest-after.txt",
+  "timestamp": "2026-12-17",
+  "source_type": "offline (DETERMINISTIC tests)",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-CONTEXT",
+  "test_id": "ADR19-ESTIMATOR",
+  "expected": "context estimate p95 error <= 15 % or conservative",
+  "status": "IN_PROGRESS",
+  "implementation_refs": [
+   "src/agent_harness/kernel.py",
+   "src/agent_harness/profile.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0019.json#model-profile.json",
+   "docs/evidence/adr0019.json#pytest-after.txt"
+  ],
+  "observed": "measured: p95 70 % only on the 210 post-compaction requests (anchor dropped), 2.1 % elsewhere; anchor now kept through pruning, reserve 8 %.",
+  "environment": "docs/evidence/adr0019.json#pytest-after.txt",
+  "timestamp": "2026-12-17",
+  "source_type": "journal replay + offline tests",
+  "blocker": null,
+  "next_action": "re-measure on the next live run"
+ },
+ {
+  "requirement_id": "REQ-TOOLS",
+  "test_id": "ADR19-SHELL-READS",
+  "expected": "supported single-file shell reads share read_file observations",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/tools.py",
+   "src/agent_harness/kernel.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0019.json#pytest-after.txt",
+   "docs/evidence/adr0019.json#shell-replay.txt"
+  ],
+  "observed": "20 parse cases; replay: 42 of 506 logged shell reads normalized (190 piped/compound and 157 grep/rg still run as commands).",
+  "environment": "docs/evidence/adr0019.json#pytest-after.txt",
+  "timestamp": "2026-12-17",
+  "source_type": "offline (DETERMINISTIC tests)",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-TOOLS",
+  "test_id": "ADR19-COMPOUND-TOOLS",
+  "expected": "repeated tool sequences collapsed where measured",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/tools.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0019.json#pytest-after.txt"
+  ],
+  "observed": "device_capture_routes (live: 78 launch+capture pairs), validate_prd, validate_design, screen_context, failure projection.",
+  "environment": "docs/evidence/adr0019.json#pytest-after.txt",
+  "timestamp": "2026-12-17",
+  "source_type": "offline (DETERMINISTIC tests)",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-TOOLS",
+  "test_id": "ADR19-HARNESS-SCOPE",
+  "expected": "no application run reads harness internals",
+  "status": "IN_PROGRESS",
+  "implementation_refs": [
+   "src/agent_harness/tools.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0019.json#pytest-after.txt"
+  ],
+  "observed": "gate checks are tools; the source grant is no longer needed but is not refused in code.",
+  "environment": "docs/evidence/adr0019.json#pytest-after.txt",
+  "timestamp": "2026-12-17",
+  "source_type": "offline (DETERMINISTIC tests)",
+  "blocker": null,
+  "next_action": "operator drops --sandbox-read of src"
+ },
+ {
+  "requirement_id": "REQ-MODEL",
+  "test_id": "ADR19-MODEL-PROFILE",
+  "expected": "model profile measured, not assumed",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/profile.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0019.json#model-profile.json",
+   "docs/evidence/adr0019.json#pytest-after.txt"
+  ],
+  "observed": "qwen4-35b-a3b (NVIDIA): parallel share 8.9 %, cut-off 0.08 %, invalid args 1.1 %, cached 89.3 %; image interpretation and retention NOT_QUALIFIED.",
+  "environment": "docs/evidence/adr0019.json#pytest-after.txt",
+  "timestamp": "2026-12-17",
+  "source_type": "journal replay",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-APP",
+  "test_id": "ADR19-CREATIVE-CONTRACT",
+  "expected": "structural directions, creative brief, UX matrix, motion; no colour floor; operator-only no-imagery",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/objective.py",
+   "src/agent_harness/design.py",
+   "src/agent_harness/prd.py",
+   "skills/android-app-build/SKILL.md"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0019.json#pytest-after.txt"
+  ],
+  "observed": "palette-swap directions refused; generic brief refused; invented UX defects refused; motion 50-500 ms with reduced motion; colour share advisory.",
+  "environment": "docs/evidence/adr0019.json#pytest-after.txt",
+  "timestamp": "2026-12-17",
+  "source_type": "offline (DETERMINISTIC tests)",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-APP",
+  "test_id": "ADR19-INDEPENDENT-REVIEW",
+  "expected": "independent visual review before the operator; never a manufactured pass",
+  "status": "IN_PROGRESS",
+  "implementation_refs": [
+   "src/agent_harness/review.py",
+   "src/agent_harness/objective.py",
+   "src/agent_harness/ide.py",
+   "src/agent_harness/cli.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0019.json#pytest-after.txt"
+  ],
+  "observed": "harness handling verified with a MOCK reviewer: schema, citations, charging, bounded repair, VISUAL_REVIEW_BLOCKED. No live reviewer qualified; rubric uncalibrated.",
+  "environment": "docs/evidence/adr0019.json#pytest-after.txt",
+  "timestamp": "2026-12-17",
+  "source_type": "offline (DETERMINISTIC tests)",
+  "blocker": "operator: reviewer model choice and human-rated calibration set",
+  "next_action": "qualify a reviewer live"
+ },
+ {
+  "requirement_id": "REQ-APP",
+  "test_id": "ADR19-BUILD-MANIFEST",
+  "expected": "stale builds cannot produce accepted captures",
+  "status": "PASSED",
+  "implementation_refs": [
+   "src/agent_harness/tools.py"
+  ],
+  "evidence_ids": [
+   "docs/evidence/adr0019.json#pytest-after.txt"
+  ],
+  "observed": "install records source/lock/asset/native digests; evidence captures refused after they change; toolchain and build command recorded unknown.",
+  "environment": "docs/evidence/adr0019.json#pytest-after.txt",
+  "timestamp": "2026-12-17",
+  "source_type": "offline (DETERMINISTIC tests)",
+  "blocker": null,
+  "next_action": null
+ },
+ {
+  "requirement_id": "REQ-APP",
+  "test_id": "ADR19-BENCHMARK",
+  "expected": "controlled ablations A-E and the \u00a737 targets",
+  "status": "BLOCKED",
+  "implementation_refs": [],
+  "evidence_ids": [],
+  "observed": "not run",
+  "environment": "docs/evidence/adr0019.json#pytest-after.txt",
+  "timestamp": "2026-12-17",
+  "source_type": "none",
+  "blocker": "no authorized cumulative live budget",
+  "next_action": "operator authorizes the \u00a736 sequence"
+ },
+ {
+  "requirement_id": "REQ-APP",
+  "test_id": "ADR19-NOT-BUILT",
+  "expected": "L2/L3 compaction, explorer worker, stage-scoped schemas, skill auto-activation, blocker classes, ContextFrame",
+  "status": "NOT_STARTED",
+  "implementation_refs": [],
+  "evidence_ids": [],
+  "observed": "not built by measurement or by \u00a740; reasons in implementation-status.json",
+  "environment": "docs/evidence/adr0019.json#pytest-after.txt",
+  "timestamp": "2026-12-17",
+  "source_type": "none",
+  "blocker": null,
   "next_action": null
  }
 ]

@@ -110,6 +110,13 @@ def _pairs(calls_then_results):
             open_.discard(cid); seen.add(cid)
     return f'tool calls without results: {sorted(open_)}' if open_ else None
 
+def _with_note(h, note):
+    """A copy of the request's last message with the note appended (a separate user message would break role alternation on
+    strict chat templates after an image message)."""
+    c = h.get('content')
+    if isinstance(c, list): return {**h, 'content': [*c, {'type': 'text', 'text': note}]}
+    return {**h, 'content': (c or '') + '\n\n' + note}
+
 def decode_call(cid, name, arguments):
     try:
         obj = json.loads(arguments) if isinstance(arguments, str) else arguments
@@ -323,6 +330,7 @@ class OpenAIChatProvider:
         self.endpoint = public_url(getattr(client, 'base_url', ''))
         # Operator setting from the run's saved context (set by the kernel); sent only when set, so servers without it are unaffected.
         self.reasoning_effort = None
+        self.notes = None  # the kernel's working-knowledge block (ADR-0019 §6), sent after the last message; never stored in history
     @staticmethod
     def _image(i): return {'type':'image_url','image_url':{'url':f'data:{i["mime"]};base64,{i["data"]}'}}
     @staticmethod
@@ -345,6 +353,7 @@ class OpenAIChatProvider:
         # request over it (live NVIDIA: HTTP 400 on every later request). Sent as '{}'; its result already says it did not run.
         msgs = [{**h, 'tool_calls': [{**t, 'function': {**t['function'], 'arguments': '{}'}} if not _json_ok(t['function'].get('arguments')) else t for t in h['tool_calls']]}
                 if h.get('role') == 'assistant' and any(not _json_ok(t['function'].get('arguments')) for t in h.get('tool_calls') or ()) else h for h in msgs]
+        if self.notes and msgs: msgs[-1] = _with_note(msgs[-1], self.notes)
         raw = await self.client.chat.completions.with_raw_response.create(model=self.model, messages=[{'role':'system','content':SYSTEM}, *msgs],
             stream=True, stream_options={'include_usage':True}, max_tokens=self.max_output, timeout=httpx.Timeout(TIMEOUT, read=max(TIMEOUT, self.max_output/BUFFERED_TOKENS_PER_S)), **kw)
         rid = next((raw.headers.get(h) for h in ('x-request-id', 'nvcf-reqid', 'request-id') if raw.headers.get(h)), None)
@@ -427,7 +436,7 @@ class FixtureProvider:
     model = path of a JSON list of {"text": str, "calls": [{"id","name","arguments"}], "complete": bool}."""
     name = 'fixture'
     def __init__(self, model):
-        self.model = model
+        self.model, self.notes, self.notes_sent = model, None, []
         self.turns = [Turn([decode_call(c['id'], c['name'], c.get('arguments', {})) for c in t.get('calls', [])], t.get('text', ''),
             {'fixture': True}, t.get('complete', True), meta=t.get('meta', {})) for t in json.loads(Path(model).read_text(encoding='utf-8'))]
     def start(self, task, images): return [{'role':'user','content':task}]
@@ -435,7 +444,7 @@ class FixtureProvider:
         # Index by transcript position (not an iterator) so a resumed run continues where it paused.
         i = sum(1 for h in history if h.get('role') == 'assistant')
         if i >= len(self.turns): raise RuntimeError('fixture script exhausted')
-        t = self.turns[i]
+        t = self.turns[i]; self.notes_sent.append(self.notes)
         if t.text: emit('text', t.text)
         history.append({'role':'assistant','content':t.text,'calls':[c.id for c in t.calls]})
         return t

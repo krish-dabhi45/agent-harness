@@ -187,7 +187,7 @@ class State:
     def rewrite_context(self,rid,data,history,origins,status,kind='compaction_output'):
         """Atomically publish a new active-context generation (compare-and-swap on the generation).
         origins[i] = position in the current generation that item i derives from, or None for a new provider item."""
-        base=data['ctx']['gen']
+        base=data['ctx']['gen']; ctx0,history0=dict(data['ctx']),data['history']
         self.db.execute('BEGIN IMMEDIATE')
         try:
             stored=json.loads(self.db.execute('SELECT data FROM runs WHERE id=?',(rid,)).fetchone()[0])['ctx']['gen']
@@ -209,7 +209,8 @@ class State:
             self._put_data(rid,data,status)
             self.db.commit()
         except BaseException:
-            self.db.rollback(); data['ctx']['gen']=base; raise
+            # ADR-0019 §7.1: the whole previous state, not only the generation (seq, n and the history were advanced before commit)
+            self.db.rollback(); data['ctx'].clear(); data['ctx'].update(ctx0); data['history']=history0; raise
     def event(self,rid,kind,data):
         with self.db: self.db.execute('INSERT INTO events(run_id,kind,data,ts) VALUES(?,?,?,?)',(rid,kind,json.dumps(data),time.time()))
 

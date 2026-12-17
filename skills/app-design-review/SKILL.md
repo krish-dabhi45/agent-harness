@@ -3,7 +3,7 @@ name: app-design-review
 description: Evidence-only review of a mobile prototype or app against PRD-1, PRD-2 and DESIGN.md (production also against the approved prototype screenshots) - harness-measured objective checks first, then the eight-dimension rubric where every score cites a capture and an element line, with actionable findings. Load when reviewing or self-checking screens.
 license: MIT (see ../LICENSE; adapted from app-factory app-qa sections 7-8 by Krish Dabhi, MIT)
 metadata:
-  version: 3.2.0
+  version: 3.3.0
 ---
 
 # Reviewing an app's design
@@ -31,7 +31,7 @@ frames: `touch-target` (under 48 dp), `label` (tappable without text or label), 
 | Check | Rule | Severity if broken |
 |---|---|---|
 | O4 required labels | every PRD-1 label for this screen appears in the element list (case ignored) | critical |
-| O5 contrast | the design contract (`python3 -m agent_harness.design`) passes G2/G3; colours on screen come from the tokens | major |
+| O5 contrast | the design contract (`validate_design`) passes G2/G3; colours on screen come from the tokens | major |
 | O6 discoverability | every mandatory `R-nn` mapped to this screen can be reached and used from it as PRD-2 describes | major |
 | O7 back | system Back returns to the screen it came from, with data intact | major |
 | O8 direction | chevrons and arrows point the way navigation goes | minor |
@@ -61,6 +61,12 @@ example "obs 3f2a… home: three progress tiles share one row, 104 dp each, labe
 A visual score needs the image: if the captures were not given to you as image input, the rubric is **blocked**, not scored.
 A review by the model that built the screens is a **self-check**; only a review by another model or a human, recorded as such,
 is the independent review the release needs. A model-only review never certifies "studio quality".
+
+The independent review is run by the harness, not by you: once the prototype passes the deterministic checks, the reviewer
+the operator named scores the captures on seven dimensions (identity and originality, composition, user-journey efficiency,
+typography/colour/material, assets, states and motion, platform and accessibility) from 0 to 3, without seeing REVIEW.md. Any
+dimension under 2 or a critical finding comes back to you as findings that cite their capture: fix each one, recapture only
+those screens, and finish again. Colour share and empty bands are measured and reported, never a pass mark on their own.
 
 Judge each capture as a senior designer would, beside the reference screenshot its DESIGN.md entry names (`reference:`):
 - **Hierarchy:** one dominant element; squint at the capture and the main task still stands out.

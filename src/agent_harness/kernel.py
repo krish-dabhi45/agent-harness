@@ -5,6 +5,7 @@ from .types import Call, Result, redact
 from .providers import ANTHROPIC_COMPACT_MIN, SYSTEM, breakdown, error_category, is_context_overflow, is_image_refused, _total
 from . import verify as V
 from . import objective
+from .objective import capture_records
 
 # Token estimate when the provider has not measured the text yet: ~3 chars/token errs high (safe side).
 CHARS_PER_TOKEN=3
@@ -15,7 +16,11 @@ FIRST_CHARS_PER_TOKEN=2
 IMAGE_TOKENS=2_000
 COMPACT_AT=0.75     # compaction trigger, fraction of the input budget (plan s.7.2)
 COMPACT_TARGET=0.55 # local pruning target, fraction of the input budget
-SAFETY=0.05         # of the window, reserved for estimation error
+# of the window, reserved for estimation error. ADR-0019 §8.2 measured (qwen4-35b-a3b, NVIDIA, 1,101 unpruned requests): p95 error 2.1 %,
+# worst under-estimate 7.6 %, so 5 % could overflow a full window
+SAFETY=0.08
+# chars per token assumed for text a prune removes: higher than CHARS_PER_TOKEN, so the removal is under-counted (conservative)
+REMOVED_CHARS_PER_TOKEN=4
 EXHAUSTED='CONTEXT_BUDGET_EXHAUSTED'
 HEARTBEAT=20.0  # seconds between heartbeat events while waiting on the provider or a retry backoff
 OUTPUT_LIMIT_CONTINUES=2  # cut-off replies continued with a note before the run stops as incomplete (OpenCode llm.ts L430-460)
@@ -160,12 +165,55 @@ class Kernel:
         """Protected context restated to the model after provider-side compaction: the task and latest operator message, verbatim."""
         return ('Original task:\n'+data['task']+(f"\n\nObjective (persistent):\n{data['objective']}" if data.get('objective') else '')+
                 (f"\n\nLatest operator message:\n{data['operator_note']}" if data.get('operator_note') else ''))
+    def _knowledge(self,rid,data):
+        """ADR-0019 §6 working knowledge: what the harness's own records say the run has established, rebuilt before each request once
+        earlier results were pruned (live: 212 of 249 repeated reads came after pruning, none while the original was in context). No model
+        inference and no model-written text: file revisions from journaled reads and writes, checked against the disk; builds, captures,
+        loaded skills and failed strategies. Sent after the last message, outside the cacheable prefix. None before any pruning."""
+        if not data.get('pruned_ids'): return None
+        files,inst,caps,skills={},None,[],[]
+        for a in self.state.actions(rid):
+            o=a['observation'] or {}
+            if not a['ok']: continue
+            if o.get('kind')=='file_read': files[o['path']]=(o['revision'],f'read lines {o["start"]}-{o["end"]}'+(f' of {o["lines"]}' if 'lines' in o else ''))
+            for m in a['mutations'] or ():
+                if m.get('after') and m['after']!='absent': files[str(m['path']).removeprefix('./')]=(m['after'],'written')
+            if o.get('kind')=='device_install': inst=f'{o["path"]} sha256={o["apk_sha256"][:12]}'
+            caps+=[f'{c["path"]}@{(c.get("build") or "unknown")[:8]}' for c in capture_records([o])]
+            if o.get('kind')=='skill_load' and o['name'] not in skills: skills.append(o['name'])
+        rows=[]
+        for path,(rev,how) in list(files.items())[-KNOW_FILES:]:
+            try: now=self.tools._hash(path)
+            except (OSError,ValueError): now=None
+            rows.append(f'- {path} sha256={rev[:12]} {how}'+('' if now==rev else ' — CHANGED since (by a command or the operator)' if now and now!='absent' else ' — no longer exists'))
+        failed=[f'- {f["what"]}: '+'; '.join(f['calls'])[:300] for f in (data.get('progress') or {}).get('failed',[])[-3:]]
+        g=(data.get('objective_state') or {}).get('gate') or {}
+        # ADR-0019 §35: what the run must still satisfy, restated beside the facts (Lost in the Middle: the end of the request)
+        reqs=self._mandatory(g.get('bind') or {})
+        decided=[f'- {d["decision"]} (submission {d.get("submission")})'+(f': {d["note"][:200]}' if d.get('note') else '') for d in g.get('decisions',[])[-3:]]
+        out=('[harness working knowledge, from its own records; earlier tool results were pruned from context. A read of an unchanged file '
+             'returns the same text again: read only the lines you need now.]\nFiles (latest first in the list end):\n'+'\n'.join(rows)
+             +(f'\nInstalled build: {inst}' if inst else '')+(f'\nDevice captures ({len(caps)}): '+', '.join(caps[-12:]) if caps else '')
+             +(f'\nSkills loaded: {", ".join(skills)}' if skills else '')+('\nStrategies that already failed (do not repeat):\n'+'\n'.join(failed) if failed else '')
+             +('\nOperator design decisions (from the operator, recorded by the harness):\n'+'\n'.join(decided) if decided else ''))
+        # the requirements come last so a cut never drops them
+        tail=(f'\nMandatory requirements ({reqs[0]}):\n'+'\n'.join(reqs[1]))[:KNOW_CHARS//2] if reqs else ''
+        return out[:KNOW_CHARS-len(tail)]+tail
+    def _mandatory(self,bind):
+        """(PRD-1 path@revision, ['- R-nn title']) for the bound PRD-1's mandatory requirements, or None."""
+        from .prd import REQ
+        if 'prd1' not in bind: return None
+        try: raw=self.tools._read(self.tools.path(bind['prd1']))
+        except (OSError,ValueError): return None
+        rows=[f'- {m.group(1)} {m.group(2)[:90]}' for line in raw.decode('utf-8','replace').splitlines() if (m:=REQ.match(line)) and m.group(3)=='mandatory']
+        return (f'{bind["prd1"]} sha256={hashlib.sha256(raw).hexdigest()[:12]}',rows) if rows else None
     def _estimate(self,data):
         # Last provider-measured request plus text appended since; otherwise a labelled character estimate.
         # Unmeasured requests also carry the system prompt and tool schemas.
         vis=self.provider.visible(data['history']) if hasattr(self.provider,'visible') else data['history']
         a=data.get('ctx_anchor'); now=_chars(vis)
-        return a['tokens']+max(0,now-a['chars'])//CHARS_PER_TOKEN if a else (now+len(SYSTEM)+_chars(self.tools.specs))//FIRST_CHARS_PER_TOKEN
+        note=len(getattr(self.provider,'notes',None) or '')  # the working-knowledge block is sent too (ADR-0019 §8.2)
+        return a['tokens']+max(0,now-a['chars']+note)//CHARS_PER_TOKEN if a else (now+note+len(SYSTEM)+_chars(self.tools.specs))//FIRST_CHARS_PER_TOKEN
     async def _count(self,data):
         """(tokens, 'exact'|'estimate'): the provider's token-count API when it has one, else the estimate."""
         count=getattr(self.provider,'count_tokens',None)
@@ -175,7 +223,8 @@ class Kernel:
         return self._estimate(data),'estimate'
     def _anchor(self,data,tokens):
         vis=self.provider.visible(data['history']) if hasattr(self.provider,'visible') else data['history']
-        data['ctx_anchor']={'tokens':tokens,'chars':_chars(vis)} if tokens is not None else None
+        # the measured request carried the knowledge block too: its characters are part of the anchor, so it is not counted twice
+        data['ctx_anchor']={'tokens':tokens,'chars':_chars(vis)+len(getattr(self.provider,'notes',None) or '')} if tokens is not None else None
     def _redundant_reads(self,rid):
         """call ids whose file_read observation is covered by a later read of the same path and revision
         (same range needs the same output hash; a strictly larger later range covers it)."""
@@ -201,7 +250,8 @@ class Kernel:
         # result one turn after it arrived, and the model re-ran the same command 9 times)
         turns=[i for i,h in enumerate(history) if h.get('role')=='assistant' or h.get('type')=='function_call']
         floor=(turns[-PROTECT_TURNS] if len(turns)>=PROTECT_TURNS else 0) if protect else len(history)
-        cands=[(pos,ids) for pos,ids in cands if pos<floor and not seqs[pos][1] and not any(names.get(i) in GUIDANCE_TOOLS for i in ids)]  # already pruned: nothing to gain
+        past=self._past_skills(rid,data)
+        cands=[(pos,ids) for pos,ids in cands if pos<floor and not seqs[pos][1] and not any(names.get(i) in GUIDANCE_TOOLS and i not in past for i in ids)]  # already pruned: nothing to gain
         cands.sort(key=lambda c:(not all(i in redundant for i in c[1]),not all(str(names.get(i)).startswith('device_') for i in c[1]),c[0]))
         chosen={}; est=self._estimate(data)
         for pos,ids in cands:
@@ -209,21 +259,41 @@ class Kernel:
             chosen[pos]=self._placeholder(seqs,pos,ids,'pruned')
             est-=max(0,_chars(history[pos])-len(chosen[pos]))//CHARS_PER_TOKEN
         return self._publish(rid,data,chosen,emit,'prune')
+    def _past_skills(self,rid,data):
+        """ADR-0019 §14: call ids of skill_load/skill_read results whose skill serves only pipeline steps already behind the run
+        (live: the audit skill's body stayed in every request of the Flutter build). Steps run audit, prd, design, code, review; a
+        step is behind once a later step's bound file exists. Without a gate nothing is behind."""
+        from .tools import STEP_SKILLS
+        bind=((data.get('objective_state') or {}).get('gate') or {}).get('bind') or {}
+        order=['audit','prd','design','code','review']
+        reached=max((order.index(st) for st,role in (('prd','prd2'),('design','design'),('code','source')) if role in bind and (self.tools.root/bind[role]).exists()),default=-1)
+        if reached<0: return set()
+        live={n for st in order[reached:] for n in STEP_SKILLS[st][1]}
+        return {a['call_id'] for a in self.state.actions(rid) if a['name'] in GUIDANCE_TOOLS and a['observation'] and a['observation'].get('name') not in live}
     @staticmethod
     def _placeholder(seqs,pos,ids,why):
-        seq=seqs[pos][0]
-        return f'[{why}; history_get(seq={seq})]'  # short: live, 333 long placeholders held 18k tokens
+        # short: live, 333 long placeholders held 18k tokens. ADR-0019: no history_get hint (live: 54 history calls, then the same read
+        # again); a pruned read is restored by repeating it, and what the run knows is restated in the working-knowledge block
+        # an image the endpoint cap replaced may show a screen that is gone: it keeps the address of its stored original
+        return f'[{why}: repeat the call if you need it again]' if why=='pruned' else f'[{why}; history_get(seq={seqs[pos][0]})]'
     def _publish(self,rid,data,chosen,emit,mode):
         """Replace the chosen positions with their placeholders as a new context generation; returns the count (0 = refused)."""
         if not chosen: return 0
         p=self.provider; history=data['history']
         new=p.prune(history,chosen)
+        ids=[i for pos in chosen for i in _result_ids(history[pos])]
         # Contract check before publishing: only chosen positions changed, tool call/result pairing intact.
         err=None if len(new)==len(history) and all(new[i] is history[i] for i in range(len(new)) if i not in chosen) else 'pruning changed unselected items'
         if not err and (e:=p.pairs_error(new)) and e!=p.pairs_error(history): err=e
         if err: emit('compaction_failed',{'mode':mode,'error':err}); return 0
-        self.state.rewrite_context(rid,data,new,list(range(len(new))),'running')
-        self._anchor(data,None)
+        gone=data.get('pruned_ids',[]); data['pruned_ids']=(gone+ids)[-4096:]
+        removed=_chars(p.visible(history) if hasattr(p,'visible') else history)-_chars(p.visible(new) if hasattr(p,'visible') else new)
+        try: self.state.rewrite_context(rid,data,new,list(range(len(new))),'running')
+        except BaseException: data['pruned_ids']=gone; raise
+        # ADR-0019 §8.2: the measured anchor survives, less what was removed (live: dropping it made the next estimate a chars/2
+        # guess, 70 % above the measured input on all 210 post-compaction requests, so each compaction pruned far more than needed)
+        a=data.get('ctx_anchor')
+        data['ctx_anchor']={'tokens':max(0,a['tokens']-removed//REMOVED_CHARS_PER_TOKEN),'chars':a['chars']-removed} if a else None
         return len(chosen)
     def _limit_images(self,rid,data,cap,emit):
         """Endpoint cap on image parts per request, history included: the oldest harness-made tool images are replaced by
@@ -247,6 +317,7 @@ class Kernel:
         """Make the next request fit the model's input budget. None, or a CONTEXT_BUDGET_EXHAUSTED reason."""
         ctx=data.get('context'); p=self.provider
         if hasattr(p,'pinned'): p.pinned=self._pinned(data)
+        if hasattr(p,'notes'): p.notes=self._knowledge(rid,data)
         if hasattr(p,'cache_key'): p.cache_key=rid
         if hasattr(p,'native_floor'): p.native_floor=data.get('ctx',{}).get('floor',0)
         if hasattr(p,'reasoning_effort'): p.reasoning_effort=(ctx or {}).get('reasoning_effort')
@@ -279,7 +350,7 @@ class Kernel:
                 floor=data['ctx'].get('floor',0); data['ctx']['floor']=len(items)
                 try: self.state.rewrite_context(rid,data,items,[None]*len(items),'running')
                 except BaseException: data['ctx']['floor']=floor; raise
-                p.native_floor=len(items)
+                p.native_floor=len(items); data['answered']={}  # every earlier result left the context: a repeat reads again
                 spent=_total(usage,('input_tokens','output_tokens'))
                 if spent: data['tokens_used']=data.get('tokens_used',0)+spent
                 self._anchor(data,None); est,how=await self._count(data)
@@ -384,35 +455,49 @@ class Kernel:
                 k=hashlib.sha256(json.dumps([c.name,c.arguments],sort_keys=True).encode()).hexdigest()[:16]  # across follow-ups too: a cycle can span them
                 out=hashlib.sha256(f'{r.ok}{r.code}{r.text}'.encode()).hexdigest()[:16]
                 n=seen[k][1]+1 if k in seen and seen[k][0]==out else 1; seen[k]=[out,n]
-                if n>=3: results[i]=Result(False,f'REPEATED: this {c.name} call ran ({"succeeded" if r.ok else "failed"+(" with "+r.code if r.code else "")}) and printed exactly the same output as the previous {n-1} identical calls (shown earlier; history_read can retrieve it). '
+                if n>=3: results[i]=Result(False,f'REPEATED: this {c.name} call ran ({"succeeded" if r.ok else "failed"+(" with "+r.code if r.code else "")}) and printed exactly the same output as the previous {n-1} identical calls. '
                     'Whatever changed in between did not affect it. Do not run it again unchanged: '+('for web_fetch, pass find or offset (next_offset) to read another part; ' if c.name=='web_fetch' else '')+
                     'read the output, change the input that produces it, or take a different step.',code='REPEATED',mutations=r.mutations,artifact=r.artifact)
         def input_key(c):
             """Key under which an identical read-only call is known to give the same result: tool, arguments and the version of
             what it reads (the file's stat for path reads; the workspace version, bumped by any file change or command, for
             workspace-wide reads). None: never deduplicated (side effects, device and browser state, unknown tools)."""
-            if c.error or not isinstance(c.arguments,dict) or c.name not in PATH_READS|WORKSPACE_READS|STATIC_READS: return None
-            if c.name in PATH_READS:
-                try: st=self.tools.path(c.arguments.get('path','')).stat(); ver=f'f{st.st_ino}:{st.st_mtime_ns}:{st.st_size}'
+            if c.error or not isinstance(c.arguments,dict): return None
+            name,args=c.name,c.arguments
+            if name=='run_command' and (q:=shell_read(c)): name,args='read_file',q  # ADR-0019 §11: the same observation as read_file
+            if name not in PATH_READS|WORKSPACE_READS|STATIC_READS: return None
+            if name in PATH_READS:
+                try: st=self.tools.path(args.get('path','')).stat(); ver=f'f{st.st_ino}:{st.st_mtime_ns}:{st.st_size}'
                 except (OSError,ValueError,PermissionError): return None  # missing or refused: the tool reports it
-            else: ver=f'w{data.get("ws_version",0)}' if c.name in WORKSPACE_READS else 's'
-            return call_key(c.name,c.arguments)+':'+ver
+            else: ver=f'w{data.get("ws_version",0)}' if name in WORKSPACE_READS else 's'
+            # ADR-0019 §10: a result is reused only under the permissions it was produced with (redaction is part of the policy)
+            return call_key(name,args)+':'+ver+':'+hashlib.sha256(json.dumps(data.get('policy'),sort_keys=True,default=str).encode()).hexdigest()[:8]
+        def shell_read(c):
+            return getattr(self.tools,'as_read',None) and isinstance(c.arguments,dict) and self.tools.as_read(c.arguments.get('argv'))
         def repeated(c,prior):
             emit('tool',{'id':c.id,'name':c.name,'ok':False,'code':'REPEATED','ms':0})
-            return Result(False,f'REPEATED (not executed): an identical {c.name} call already ran (call {prior[1]}, turn {prior[0]}) and what it reads has not changed since, '
-                'so it would return the same output. Use that output: it is in your context, or after compaction find it with history_list and read it with history_get. '
-                +('To read another part of the page, pass find or offset (next_offset). ' if c.name=='web_fetch' else '')+'Take the next step instead of repeating the read.',code='REPEATED')
+            # ADR-0019 §10 case A: the evidence is still in context (a pruned one is read again instead: case B, below)
+            return Result(False,f'REPEATED (not executed): an identical {c.name} call (call {prior[1]}, turn {prior[0]}) read the same unchanged input and its output is still in your context above. '
+                'Use it. '+('To read another part of the page, pass find or offset (next_offset). ' if c.name=='web_fetch' else '')+'Take the next step instead of repeating the read.',code='REPEATED')
         async def execute(calls,deny=()):
             """One journaled tool batch; calls the operator denied get DENIED results and never run. Returns a stop, or None."""
             self.state.record_intents(rid,data['turns'],[self.tools.intent(c) for c in calls],data)
-            answered=data.setdefault('answered',{}); keys={c.id:input_key(c) for c in calls}
-            prior={c.id:answered[keys[c.id]] for c in calls if c.id not in deny and keys[c.id] in answered}  # ADR-0016 §3: refused before dispatch
+            answered=data.setdefault('answered',{}); keys={}; barrier=False
+            for c in calls:  # ADR-0019 §9.2: a read after a change in the same batch reads the changed file; it is never answered from before
+                keys[c.id]=None if barrier else input_key(c)
+                barrier=barrier or (c.name not in PATH_READS|WORKSPACE_READS|STATIC_READS and not shell_read(c))
+            gone=set(data.get('pruned_ids',()))
+            # ADR-0016 §3: refused before dispatch while the earlier result is in context; ADR-0019 §10 case B: pruned, it simply runs again
+            prior={c.id:answered[keys[c.id]] for c in calls if c.id not in deny and keys[c.id] in answered and answered[keys[c.id]][1] not in gone}
             ran=iter(await self.tools.batch([c for c in calls if c.id not in deny and c.id not in prior],emit))
             results=[Result(False,'The operator denied this call; it was not executed.',code='DENIED') if c.id in deny else repeated(c,prior[c.id]) if c.id in prior else next(ran) for c in calls]
-            for c,r in zip(calls,results):
-                if keys[c.id] and r.ok: answered[keys[c.id]]=[data['turns'],c.id]
+            last=max((i for i,c in enumerate(calls) if keys[c.id] is None and c.name not in PATH_READS|WORKSPACE_READS|STATIC_READS and not shell_read(c)),default=-1)
+            for i,(c,r) in enumerate(zip(calls,results)):
+                # a read after the batch's last change saw what is there now: keyed after the batch, so its repeat is recognised
+                k=keys[c.id] or (input_key(c) if i>last and c.id not in deny else None)
+                if k and r.ok: answered[k]=[data['turns'],c.id]
             for k in list(answered)[:-2048]: del answered[k]
-            if any(r.mutations for r in results) or any(c.name in WORKSPACE_EXEC and c.id not in deny for c in calls): data['ws_version']=data.get('ws_version',0)+1
+            if any(r.mutations for r in results) or any(c.name in WORKSPACE_EXEC and c.id not in deny and not shell_read(c) for c in calls): data['ws_version']=data.get('ws_version',0)+1
             loop_guard(calls,results)
             prog=Progress(data); verdict=prog.turn(calls,results)
             if verdict=='note' and results:  # first strike: told in the batch's own result, so history stays well-formed
@@ -648,7 +733,21 @@ def cycle(keys):
     return 0
 
 PROTECT_TURNS = 3  # the latest model turns whose tool results are never pruned
-GUIDANCE_TOOLS = ('skill_load', 'skill_read')  # results never pruned: approved guidance the model must keep following
+GUIDANCE_TOOLS = ('skill_load', 'skill_read')  # results pruned only once their pipeline steps are behind the run (Kernel._past_skills)
+KNOW_FILES, KNOW_CHARS = 40, 6_000  # working-knowledge block: files listed, total characters
+
+def _result_ids(h):
+    """Tool call ids whose result or arguments this history item carries (chat, Responses, Anthropic formats)."""
+    ids = [h.get('tool_call_id') or h.get('tool')] if h.get('role') == 'tool' else [h['call_id']] if h.get('type') == 'function_call_output' else []
+    ids += [t.get('id') for t in h.get('tool_calls') or ()]
+    ids += [b.get('tool_use_id') or b.get('id') for b in h['content'] if isinstance(b, dict) and b.get('type') in ('tool_result', 'tool_use')] if isinstance(h.get('content'), list) else []
+    if (cid := _image_call(h)): ids.append(cid)
+    return [i for i in ids if i]
+
+def _image_call(h):
+    c = h.get('content') if h.get('role') == 'user' else None
+    t = c[0].get('text', '') if isinstance(c, list) and c and isinstance(c[0], dict) else ''
+    return t[len('Image artifact from tool call '):] if t.startswith('Image artifact from tool call ') else None
 
 def _call_names(history):
     """{tool call id: tool name} across the adapters' history formats (chat tool_calls, Responses items, Anthropic blocks)."""
@@ -675,6 +774,7 @@ class Progress:
         for c, r in zip(calls, results):
             d['calls'] = (d['calls'] + [call_key(c.name, c.arguments)])[-MAX_CYCLE * CYCLE_REPEATS:]
             d['recent'] = (d.get('recent', []) + [_brief(c)])[-MAX_CYCLE * CYCLE_REPEATS:]
+            if r.code == 'REPEATED': continue  # ADR-0019 §35: an answer from earlier evidence is never new progress
             h = hashlib.sha256(f'{c.name}{r.ok}{r.code}{_stable(r)}'.encode()).hexdigest()[:16]
             states = {hashlib.sha256(f"{m.get('path')}{m.get('after')}".encode()).hexdigest()[:16] for m in r.mutations or ()}
             if h not in seen or states - seen: new = True

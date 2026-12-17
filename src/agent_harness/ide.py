@@ -266,7 +266,7 @@ class Service:
                     if not isinstance(msg.get('verify_tests',False),bool) or (msg.get('verify_tests') and not verify): raise ValueError('verify_tests must be boolean and needs verify')
                     # objective (ADR-0016, optional): cumulative budgets and automatic continuation; never applied to ordinary runs
                     obj=msg.get('objective')
-                    if obj is not None and (not isinstance(obj,dict) or set(obj)-{'budget_tokens','budget_seconds','max_segments','constraints','budget_requests','max_repairs','gate','scope'}): raise ValueError('objective must be an object with budget_tokens, budget_seconds, max_segments, constraints, budget_requests, max_repairs, gate, scope')
+                    if obj is not None and (not isinstance(obj,dict) or set(obj)-{'budget_tokens','budget_seconds','max_segments','constraints','budget_requests','max_repairs','gate','scope','no_imagery','reviewer'}): raise ValueError('objective must be an object with budget_tokens, budget_seconds, max_segments, constraints, budget_requests, max_repairs, gate, scope, no_imagery, reviewer')
                     gate=(obj or {}).get('gate')  # ADR-0017: the model reads the gated stages before it starts, not only at the stop
                     rid=k.create(task+(f'\n\n{objective.brief(gate)}' if isinstance(gate,dict) else ''),attachments,verify,protect,msg.get('allow_skips',False),msg.get('verify_tests',False))
                     status,data=self.state.load(rid); data.update(ide_write=allow_write,ide_web=web)
@@ -419,7 +419,11 @@ class Service:
             st,d=self.state.load(rid)
             if objective.active(d):  # an operator resume or message re-activates a paused objective
                 d['objective_state']['status']='active'; self.state.save(rid,st,d)
-                status,data=await objective.pursue(k,rid,k.output,pause)
+                rv=((d['objective_state'].get('gate') or {}).get('reviewer'))
+                k.reviewer=self.factory(rv['provider'],rv['model']) if rv else None  # the operator's named reviewer (ADR-0019 §31)
+                try: status,data=await objective.pursue(k,rid,k.output,pause)
+                finally:
+                    if k.reviewer: await k.reviewer.close()
             else: status,data=await k.run(rid,pause_after_turns=pause)
             ctx=data.get('context') or {}
             if ctx.get('source')=='observed_overflow':

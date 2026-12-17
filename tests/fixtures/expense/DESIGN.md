@@ -1,4 +1,13 @@
 # DESIGN
+## Creative brief
+- product identity: a pocket ledger for one person's daily spending, where the month's total is the first thing read
+- primary user goals: record an expense in under ten seconds and see how much of the month's budget is left
+- emotional goal: relief at a glance that spending is under control, with overspending flagged without alarm
+- central visual idea: each category owns a colour field, so the list reads as coloured bands of where money went
+- visual metaphor: a paper receipt roll whose printed bands thicken as a category grows through the month
+- interaction signature: a single floating add button that opens straight onto the amount keypad with today preselected
+- negative patterns: no grey card stacks, no purple gradient dashboard, no chart that hides the total behind a tap
+
 ## Visual language
 - personality: calm and exact, a ledger that never shouts, money in tabular figures
 - colour: neutral paper surfaces with one green brand for confirmed money and red only for overspend
@@ -27,6 +36,10 @@
 ## Assets
 | id | purpose | placement | format | source | licence | path | sha256 | theme | a11y |
 {assets}
+## Motion
+| M-01 | add button tapped | the keypad sheet rises from the button so the entry feels attached to it | 200 | sheet appears without movement |
+| M-02 | expense saved | the new row slides into its day group and the month total counts to the new value | 150-250 | row and total update in place |
+
 ## 6. Coverage
 | R-01 | SCR-02 |
 | R-02 | SCR-01, BG-01 |

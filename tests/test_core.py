@@ -211,8 +211,9 @@ def test_repeated_compaction_is_lossless_and_never_duplicates_history(tmp_path):
             for i in range(40):  # every original output is intact in the transcript
                 assert any(f'UNIQ-{i}-119 ' in r[0] for r in rows(s,"SELECT item FROM transcript WHERE run_id=? AND item LIKE '%\"role\": \"tool\"%'",rid))
             assert data['history'][0]=={'role':'user','content':'read every file'}  # protected task unchanged in context
-            pruned=[h for h in data['history'] if h.get('role')=='tool' and 'history_get(seq=' in h['text']]
-            seq=int(pruned[0]['text'].split('history_get(seq=')[1].split(')')[0])
+            pruned=[h for h in data['history'] if h.get('role')=='tool' and h['text'].startswith('[pruned: repeat the call')]
+            assert pruned and 'history_get' not in pruned[0]['text']  # ADR-0019: no history hint; the original stays recoverable
+            seq=next(e['seq'] for e in json.loads((await t.invoke(Call('l0','history_list',{'limit':200}))).text)['entries'] if e['context']=='pruned' and e['kind']!='task')
             got=json.loads((await t.invoke(Call('h','history_get',{'seq':seq}))).text)
             assert got['text']==rows(s,'SELECT item FROM transcript WHERE run_id=? AND seq=?',rid,seq)[0][0] and 'UNIQ-' in got['text']
             listed=json.loads((await t.invoke(Call('l','history_list',{'limit':200}))).text)['entries']
@@ -460,7 +461,7 @@ def test_openai_compact_failure_falls_back_to_local_pruning(tmp_path):
             assert status=='unverified' and data['native_disabled']=='bad_request' and [c['mode'] for c in data['compactions']]==['prune']
             assert sum(1 for path,_ in log if path.endswith('/compact'))==1  # disabled after the 4xx, not retried every turn
             last=[b for path,b in log if path.endswith('/responses')][-1]['input']
-            assert 'history_get(seq=' in last[2]['output'] and 'history_get(seq=' not in last[4]['output']  # older pruned, latest intact
+            assert last[2]['output'].startswith('[pruned:') and not last[4]['output'].startswith('[pruned:')  # older pruned, latest intact
         finally: await t.close(); s.close()
     run(case())
 
@@ -505,7 +506,7 @@ def test_anthropic_threshold_compaction_protocol(tmp_path,stop,summary):
         try:
             k=Kernel(p,t,s,context={'window':200000,'max_output':None,'source':'test','native':True}); rid=k.create('the task')
             status,data=await k.run(rid); assert status=='unverified'
-            budget=200000-8192-10000; edit={'type':'compact_20260112','trigger':{'type':'input_tokens','value':int(0.75*budget)},'pause_after_compaction':True}
+            from agent_harness.kernel import SAFETY; budget=200000-8192-int(200000*SAFETY); edit={'type':'compact_20260112','trigger':{'type':'input_tokens','value':int(0.75*budget)},'pause_after_compaction':True}
             assert len(log)==2 and all(b=='compact-2026-01-12' and body['context_management']=={'edits':[edit]} for _,b,body in log)
             block={'type':'compaction','content':summary}
             assert log[1][2]['messages'][-1]=={'role':'assistant','content':[block]}  # continued exactly as returned
@@ -1515,13 +1516,30 @@ def _capture(ws, rel, raw, build, findings=()):
     return {'kind': 'device_capture', 'path': rel, 'sha256': hashlib.sha256(raw).hexdigest(), 'package': 'com.example.spend', 'build': build,
             'env': {'width_px': 40, 'height_px': 80, 'density_dpi': 320, 'bars_px': {}}, 'findings': list(findings)}
 
+DIRECTIONS_MD = '''## calm Paper ledger
+- composition: one long chronological list of expenses under a large month total header
+- hierarchy: the month total first, then today's entries, then older days collapsed by week
+- navigation: a single scrolling page with a bottom sheet for adding and editing entries
+- primary interaction: tap the add button, type the amount, pick a category chip below
+## bold Category fields
+- composition: a grid of category tiles sized by spending share across the whole screen
+- hierarchy: the largest category tile first, the remaining budget ring second, entries last
+- navigation: tiles open a category page; tabs switch between month and year views quickly
+- primary interaction: drag an amount onto a category tile to record a new expense there
+## roll Receipt roll
+- composition: a vertical receipt strip printed per day with category bands along its edge
+- hierarchy: today's printed slip first, the running total stamp second, past slips third
+- navigation: swipe between days like tearing slips; a calendar strip jumps across the month
+- primary interaction: pull down on the roll to print a new slip and type the amount there
+'''
+
 def _gate_ws(tmp_path):
     """A complete expense-tracker prototype: PRD pair, design contract, Flutter theme, APK, and one capture per screen state."""
     import hashlib
     from agent_harness import design as D
     ws = tmp_path/'gate'; (ws/'app'/'lib').mkdir(parents=True); (ws/'proto').mkdir()
     for f in ('PRD-1.md', 'PRD-2.md'): (ws/f).write_text((EXPENSE/f).read_text(encoding='utf-8'), encoding='utf-8')
-    design = (EXPENSE/'DESIGN.md').read_text(encoding='utf-8').replace('{assets}', '- none: operator decided an expense ledger needs no imagery; category glyphs come from the platform icon set')
+    design = (EXPENSE/'DESIGN.md').read_text(encoding='utf-8').replace('{assets}', '| A-01 | category colour bands | SCR-01 | vector | native-drawing | own work | - | - | both | decorative |')
     (ws/'DESIGN.md').write_text(design, encoding='utf-8')
     (ws/'app'/'lib'/'theme.dart').write_text('\n'.join(f'final {t.replace("-", "_")} = [Color(0xFF{v["light"][1:]}), Color(0xFF{v["dark"][1:]})];' for t, v in D.tokens(design).items()))
     (ws/'app'/'lib'/'main.dart').write_text('void main() {}  // PROTOTYPE: fixture expenses\n'); (ws/'proto'/'app.apk').write_bytes(b'PK apk v1')
@@ -1529,8 +1547,8 @@ def _gate_ws(tmp_path):
     ev = [_capture(ws, f'proto/screens/{n}.png', _png((20 * i, 120, 200)), build, [{'check': 'touch-target', 'severity': 'major', 'element': 'Add', 'detail': '40x40 dp, needs 48x48'}] if i == 0 else ())
           for i, n in enumerate(STATES)]
     # creative direction rendered on the device, and the builder's review of every capture (android-app-build §2, §4)
-    ev += [_capture(ws, f'directions/{d}-SCR-01.png', _png(c), build) for d, c in (('calm', (240, 240, 230)), ('bold', (30, 90, 200)))]
-    (ws/'DIRECTIONS.md').write_text('calm: a ledger on paper; bold: category colour fields', encoding='utf-8')
+    ev += [_capture(ws, f'directions/{d}-{s}.png', _png(c), build) for d, c in (('calm', (240, 240, 230)), ('bold', (30, 90, 200)), ('roll', (200, 60, 40))) for s in ('SCR-01', 'SCR-03')]
+    (ws/'DIRECTIONS.md').write_text(DIRECTIONS_MD, encoding='utf-8')
     (ws/'REVIEW.md').write_text('\n'.join(f'pass | {n}.png | hierarchy, labels, colour roles' for n in STATES), encoding='utf-8')
     data = {'root': str(ws), 'tokens_used': 0, 'mutations': 1, 'reason': 'model finished'}
     o = O.create(data, 'x', gate=GATE)
@@ -1565,7 +1583,7 @@ def test_the_prototype_stops_for_an_operator_decision_bound_to_the_exact_revisio
     ws, data, o, ev = _gate_ws(tmp_path); at = {'at': o['start']['at'], 'tokens': 0, 'mutations': 0}
     assert O.decide('unverified', data, o, at, ev)[0] == 'stop' and o['status'] == 'awaiting_approval' and o['gate']['status'] == 'submitted'
     rep = o['gate']['submitted']['readiness']
-    assert '1 unresolved objective layout finding(s), independent review: none recorded' in o['stop_reason'] and rep['design_contract'] == 'PASS' and rep['screens'] == 4
+    assert '1 unresolved objective layout finding(s), independent review: VISUAL_REVIEW_BLOCKED: not run' in o['stop_reason'] and rep['design_contract'] == 'PASS' and rep['screens'] == 4
     assert O.gate(data)[:2] == ('blocked', 'the prototype awaits the operator\'s design decision; no request is sent before it'), 'no request is sent while awaiting the decision'
     sub = o['gate']['submitted']['id']
     (ws/'PRD-2.md').write_text((EXPENSE/'PRD-2.md').read_text(encoding='utf-8') + '\n', encoding='utf-8')
@@ -1614,7 +1632,7 @@ def test_the_model_cannot_pass_the_design_gate_and_the_decision_survives_a_resta
     from agent_harness.tools import Tools
     from agent_harness.types import Turn
     ws, _, _, ev = _gate_ws(tmp_path)
-    real = O.readiness; O.readiness = lambda bind, root, _: real(bind, root, ev)  # the journal of this scripted run has no device
+    real = O.readiness; O.readiness = lambda bind, root, _, op=None: real(bind, root, ev, op)  # the journal of this scripted run has no device
     s = State(tmp_path/'s.db'); t = Tools(ws, Executor(ws, 'disabled'))
     try:
         k = Kernel(Scripted([Turn(text='prototype done')] * 3), t, s); rid = k.create('x'); st, data = s.load(rid)

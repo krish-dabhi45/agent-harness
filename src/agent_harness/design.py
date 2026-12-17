@@ -73,9 +73,18 @@ def look(png):
     per = (w + 3) // 4; rows = [p for i, p in enumerate(px) if 0.06 * h <= (i // per) * 4 < 0.90 * h]
     hsv = [colorsys.rgb_to_hsv(*(c / 255 for c in p)) for p in rows]
     vivid = [x for x, s, v in hsv if s > 0.35 and v > 0.25]
-    return {'coloured': round(len(vivid) / max(1, len(hsv)), 3), 'hues': len({round(x * 12) % 12 for x in vivid})}
+    # ADR-0019 §32 blank bands: the longest run of sampled rows with no visible content (every pixel within 12 of the row's first)
+    run = best = 0
+    for i in range(0, len(rows), per):
+        r = rows[i:i + per]
+        run = run + 1 if r and all(max(abs(a - b) for a, b in zip(p, r[0])) <= 12 for p in r) else 0; best = max(best, run)
+    return {'coloured': round(len(vivid) / max(1, len(hsv)), 3), 'hues': len({round(x * 12) % 12 for x in vivid}),
+            'blank_band': round(best / max(1, len(rows) // per), 3)}
 
-MONOCHROME = 0.03  # shortcut: a share below 3 % reads as one ink on one ground; tune on more products' captures
+# Advisory measurements only (ADR-0019 §32): no universal colourfulness floor; a reading screen may be restrained by design.
+# The evaluator judges them against the creative brief and the screen's purpose.
+MONOCHROME = 0.03  # under 3 % coloured: reported so the reviewer checks the restraint is intended
+BLANK_BAND = 0.35  # an empty band over 35 % of the content height (app-factory D6 warn level): intended margin or unfinished area?
 
 DIGITS = ('111101101101111', '010110010010111', '111001111100111', '111001111001111', '101101111001001',
           '111100111001111', '111100111101111', '111001001001001', '111101111101111', '111101111001111')  # 3x5 bitmap digits
@@ -233,6 +242,13 @@ def distinct(variants, limit=6):
 # ADR-0018: DESIGN.md sections are found by heading name (numbering is free) and cite the PRD pair's own ids (R-nn, SCR-nn,
 # BG-nn, prd.check_pair): one requirement identity from synthesis to acceptance. A filled section proves presence, never quality.
 REQUIRED_TOKENS = ('bg', 'surface', 'surface-alt', 'ink', 'ink-muted', 'brand', 'on-brand', 'accent', 'success', 'danger', 'outline')
+MOTION_MIN_MS, MOTION_MAX_MS = 50, 500  # shortcut: one range for phone UI motion (Material durations); per-pattern limits when measured
+def _ms_ok(v):
+    n = [int(x) for x in re.findall(r'\d+', v)]  # "200" or "150-250"
+    return bool(n) and all(MOTION_MIN_MS <= x <= MOTION_MAX_MS for x in n)
+
+CREATIVE_BRIEF = ('product identity', 'primary user goals', 'emotional goal', 'central visual idea', 'visual metaphor', 'interaction signature', 'negative patterns')
+GENERIC = re.compile(r'\b(?:modern|clean|premium|minimal(?:ist)?|beautiful|intuitive|sleek|elegant|simple|nice|user[- ]friendly|polished|stunning|seamless|delightful)\b', re.I)
 VISUAL_LANGUAGE = ('personality', 'colour', 'typography', 'iconography', 'imagery', 'composition', 'density', 'feedback', 'motion')
 ASSET_SOURCES = ('icon-library:', 'platform-symbol', 'original-vector', 'native-drawing', 'user-provided', 'licensed:', 'generated:')
 ASSET_FILE_FREE = ('icon-library:', 'platform-symbol', 'native-drawing')  # drawn by code or a bundled library: no file of its own
@@ -287,16 +303,17 @@ def _rows(body, first):
     return [cells for row in body.splitlines() if row.lstrip().startswith('|')
             for cells in [[c.strip().strip('`') for c in row.strip().strip('|').split('|')]] if re.fullmatch(first, cells[0])]
 
-def assets(design_md, root, src_dir, screens):
+def assets(design_md, root, src_dir, screens, imagery_none=None):
     """Problems with the Assets section: every asset record is complete, cites real screens, comes from an allowed source with a
     licence, and a bundled file exists, matches its recorded SHA-256, decodes (raster) or is safe (SVG), and is referenced by code."""
     body = section(design_md, 'Assets', 'Visual assets')
     if not body.strip(): return ['DESIGN.md has no "## Assets" section (list each asset, or "- none: <why this product needs no imagery or custom icons>")']
     rows, bad = _rows(body, r'A-\d{2,}'), []
     if not rows and not re.search(r'^\s*[-*]\s+none:\s*\S.{10,}', body, re.M | re.I): return ['Assets: no "| A-nn | purpose | placement | format | source | licence | path | sha256 | theme | a11y |" row and no "- none: <reason>" line']
-    # live: "imagery: none" turned an illustrated reference into one ink on one ground; no imagery is the operator's call
-    if not rows and not re.search(r'^\s*[-*]\s+none:.*\boperator\b', body, re.M | re.I):
-        return ['Assets: "none" is the operator\'s decision ("- none: operator decided <why>"); otherwise give the product a visual device as A-nn rows: native-drawing (gradients, shapes, painted illustration), an icon-library set, or user-provided art']
+    # live: "imagery: none" turned an illustrated reference into one ink on one ground, then the model wrote "none: operator decided"
+    # itself: no imagery is accepted only from the operator's recorded decision (--objective-no-imagery), never from DESIGN.md text
+    if not rows and not imagery_none:
+        return ['Assets: "none" needs the operator\'s recorded decision (it is not one in this run; a DESIGN.md line cannot make it): give the product a visual device as A-nn rows: native-drawing (CustomPainter illustration, gradients, shapes), an icon-library set, or user-provided art']
     code = [f for f in Path(src_dir).rglob('*') if f.is_file() and f.suffix in ('.dart', '.kt', '.java', '.xml', '.yaml', '.swift', '.json')] if src_dir else []
     text = '\n'.join(f.read_text(encoding='utf-8', errors='replace') for f in code if f.stat().st_size < 2_000_000)
     for c in rows:
@@ -332,7 +349,7 @@ def flutter_colours(src_dir):
 SCHEME_ROLES = ('primaryContainer', 'onPrimaryContainer', 'secondaryContainer', 'onSecondaryContainer')
 THEME_FILE = re.compile(r'theme|token|colou?rs?|palette', re.I)  # the one place colour literals belong
 
-def contract(design_md, prd1_md, prd2_md, res_dir=None, src_dir=None, root=None):
+def contract(design_md, prd1_md, prd2_md, res_dir=None, src_dir=None, root=None, imagery_none=None):
     """ADR-0018 design contract against the PRD pair and, when given, the code: {'criteria': {id: {'ok', 'error'?}}, 'not_checked',
     'classification': PASS | FAILED | PARTIAL | BLOCKED, 'all_passed'}. A required check that did not run never passes:
     PARTIAL when no check failed but some were not executed; BLOCKED when the inputs are unusable."""
@@ -383,9 +400,21 @@ def contract(design_md, prd1_md, prd2_md, res_dir=None, src_dir=None, root=None)
     lines = {k.lower().replace('color', 'colour'): v.strip() for k, v in re.findall(r'^\s*[-*]\s+\**([A-Za-z ]+?)\**\s*:\s*(.*)$', vl, re.M)}
     check('G8-visual-language', [f'Visual language: no "- {k}: …" line' for k in VISUAL_LANGUAGE if not any(n.startswith(k) for n in lines)]
           + [f'Visual language {k}: "{v[:60]}" is vague or too short to build from' for k, v in lines.items() if any(k.startswith(x) for x in VISUAL_LANGUAGE) and (len(v.split()) < 6 or VAGUE.search(v))])
+    # G11 the creative brief: product-specific decisions a builder can act on, not adjectives (ADR-0019 §23)
+    cb = section(design_md, 'Creative brief')
+    cbl = {k.lower(): v.strip() for k, v in re.findall(r'^\s*[-*]\s+\**([A-Za-z ]+?)\**\s*:\s*(.*)$', cb, re.M)}
+    check('G11-creative-brief', [f'Creative brief: no "- {k}: …" line' for k in CREATIVE_BRIEF if not any(n.startswith(k) for n in cbl)]
+          + [f'Creative brief {k}: "{v[:60]}" has under 8 words beyond generic ones (modern, clean, premium, minimal…): say what the user sees, does and feels here' for k, v in cbl.items()
+             if any(k.startswith(x) for x in CREATIVE_BRIEF) and len(GENERIC.sub(' ', v).split()) < 8])
+    # G12 purposeful motion (ADR-0019 §28): what moves, why, how long, and what happens under reduced motion; static check only,
+    # the transitions themselves need device evidence
+    mo = _rows(section(design_md, 'Motion'), r'M-\d{2,}')
+    check('G12-motion', ['DESIGN.md has no "## Motion" row "| M-nn | trigger | purpose | duration ms | reduced motion |"'] if not mo else
+          [f'{c[0]}: needs trigger, purpose, duration and reduced-motion behaviour' for c in mo if len(c) < 5 or any(not x or x == '-' for x in c[:5])]
+          + [f'{c[0]}: duration "{c[3]}" is not milliseconds between {MOTION_MIN_MS} and {MOTION_MAX_MS}' for c in mo if len(c) >= 5 and c[3] != '-' and not _ms_ok(c[3])])
     # G9 asset records (path, sha256, source, licence, decoding, SVG safety, referenced by code)
     root = root or (Path(src_dir).parent if src_dir else None)
-    check('G9-assets', assets(design_md, root, src_dir, screens))
+    check('G9-assets', assets(design_md, root, src_dir, screens, imagery_none))
     if root is None and _rows(section(design_md, 'Assets', 'Visual assets'), r'A-\d{2,}'): nc['G9-asset-files'] = 'no app directory given: files, hashes and decoding not checked'
     # G6 the implementation's colours are the contract's tokens (Android values / values-night, or Flutter Color literals)
     dart = src_dir and any(Path(src_dir).rglob('*.dart'))

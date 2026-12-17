@@ -1,0 +1,25 @@
+# CI fixture (ADR-0019 §29, §35): a prototype built the way the harness asks agents to build one (android-app-build §4):
+# every PRD-2 screen state is an initial route, the theme is the DESIGN.md tokens. Platform folders (android/, ios/) are
+# generated in CI with `flutter create`, so the repository carries only the app and its tests.
+name: harness_fixture
+description: Expense prototype used to test UI conventions on the iOS simulator and the Android emulator.
+publish_to: none
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.9.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+  flutter_driver:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true

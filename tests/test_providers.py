@@ -522,11 +522,11 @@ def test_compaction_elides_old_tool_output_and_keeps_latest(tmp_path):
         p=_fixture(tmp_path,[read(1),read(2),read(3),{'text':'done'}]); p.max_output=1000
         s=State(tmp_path/'s.db'); t=Tools(root); events=[]
         try:
-            k=Kernel(p,t,s,context={'window':8000,'max_output':None,'source':'test'},emit=lambda *a:events.append(a))
+            k=Kernel(p,t,s,context={'window':8300,'max_output':None,'source':'test'},emit=lambda *a:events.append(a))  # 8000 at the 5 % reserve; same input budget at 8 % (ADR-0019 §8.2)
             status,data=await k.run(k.create('read it'))
             assert status=='unverified' and data['compactions']
             tool=[h for h in data['history'] if h.get('role')=='tool']
-            assert 'pruned by harness' not in tool[-1]['text'] and all('history_get(seq=' in h['text'] for h in tool[:-1])  # latest result intact
+            assert 'pruned by harness' not in tool[-1]['text'] and all(h['text']=='[pruned: repeat the call if you need it again]' for h in tool[:-1])  # latest result intact
             assert data['history'][0]=={'role':'user','content':'read it'}  # task never elided
             assert any(e[0]=='compaction' for e in events)
         finally: await t.close(); s.close()

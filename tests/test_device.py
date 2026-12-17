@@ -788,7 +788,9 @@ def test_design_contract_gate_recomputes_claims_instead_of_trusting_them(tmp_pat
     errs = D.assets(gen, app, lib, {'SCR-01'})
     assert any('generated imagery needs an authorized image-generation capability' in e for e in errs) and any('A-01: assets/empty.png sha256' in e for e in errs)
     assert D.assets(expense_design(''), app, lib, {'SCR-01'})[0].startswith('Assets: no "| A-nn')
-    assert D.assets(expense_design('- none: operator decided a calculator needs no imagery; glyphs come from the platform'), app, lib, set()) == []
+    none = expense_design('- none: operator decided a calculator needs no imagery; glyphs come from the platform')
+    assert D.assets(none, app, lib, set(), imagery_none='a calculator needs no imagery') == []
+    assert 'recorded decision' in D.assets(none, app, lib, set())[0], 'ADR-0019: the words "operator decided" in DESIGN.md are not the decision'
     assert D.image_size(art) == ('png', 8, 6) and D.image_size(b'<svg/>') is None
 
 def test_target_prd_pair_maps_every_mandatory_requirement_and_keeps_unknowns_unknown():
@@ -816,6 +818,8 @@ def test_target_prd_pair_maps_every_mandatory_requirement_and_keeps_unknowns_unk
 ## Requirement mapping
 | R-01 | SCR-01/default, BG-01 |
 | R-02 | SCR-02/answered |
+## UX improvements
+| UX-01 | bible:S09 | R-02 | the quiz never says whether an answer was right or wrong | grade each answer at once and show the correct verse | the user learns from every question | count questions answered without feedback in one quiz | every answered question shows right or wrong within one second |
 '''
     ids = {'bible:S02', 'bible:E07', 'bible:S09'}
     r = check_pair(prd1, prd2, ids)

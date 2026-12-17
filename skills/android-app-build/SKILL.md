@@ -3,7 +3,7 @@ name: android-app-build
 description: Build an original native mobile app (Android first; Flutter or native) from PRD-1 (functional) and PRD-2 (UX) - creative direction with rendered alternatives, a validated design contract with visual language and assets, an interactive prototype that stops for the operator's design decision, then production on the approved UI, with device evidence for every claim. Load at the start of any app-building task.
 license: MIT (see ../LICENSE; rules adapted from app-factory by Krish Dabhi, MIT)
 metadata:
-  version: 3.2.0
+  version: 3.3.0
 ---
 
 # Building an app from two PRDs
@@ -14,13 +14,13 @@ ready and when it is approved: it recomputes everything below from the files and
 ## 0. Sources of truth
 
 1. **PRD-1** (functional authority): `R-nn` requirements, business rules, data, states, errors, acceptance criteria. Every mandatory `R-nn` is built and proven.
-2. **PRD-2** (UX authority): `SCR-nn` screens with their states, `BG-nn` background behaviour, the navigation graph, the requirement mapping. It is *our* design, not any reference's.
+2. **PRD-2** (UX authority): `SCR-nn` screens with their states, `BG-nn` background behaviour, the navigation graph, the requirement mapping, and (once a reference was audited) `## UX improvements`: `| UX-nn | audit evidence id | R-nn | observed problem | proposed change | user benefit | measurement method | acceptance condition |`, each citing a defect the audit recorded (never an invented one) and never removing a function to save taps. It is *our* design, not any reference's.
 3. **Your decisions:** anything none of these names goes in DESIGN.md as `[decided: <reason>]` before you write code for it.
 
 One identity everywhere: cite `R-nn`, `SCR-nn`, `BG-nn` exactly (never `R-04/05`, never a range). Lines marked `UNKNOWN`, `inaccessible` or `Unresolved` stay unknown.
-Several reference apps: audit each with `device_audit` (one at a time), prefix cited evidence with its app (`[evidence: <app>:S02]`), validate with `prdcheck.sh … --evidence <app>=audit/<package>/EVIDENCE.md`; `--mandatory-in-all` when mandatory means "observed in every reference".
+Several reference apps: audit each with `device_audit` (one at a time), prefix cited evidence with its app (`[evidence: <app>:S02]`), validate with `validate_prd` (`evidence: ["<app>=audit/<package>/EVIDENCE.md", …]`); `mandatory_in_all: true` when mandatory means "observed in every reference".
 Functional parity is mandatory for the selected requirements; the references' screen count, layout, navigation, colours, icons, artwork, wording and brand are never targets and never copied.
-Look before you design: each audit writes its state screenshots to `audit/<package>/screens/<sha12>.png` and numbers every screen design `D-nn` on `screens/SHEET-n.png` (the audit result and the first page of `REFERENCE-PRD-2.md` attach SHEET-1; `read_image` the other sheets and the full screenshot each `D-nn` block names, at most 4 per request). Every recorded screen (`S-nn`) is cited by a requirement or left out by an `EXCLUDE` requirement that cites it; `prdcheck.sh` refuses silence.
+Look before you design: each audit writes its state screenshots to `audit/<package>/screens/<sha12>.png` and numbers every screen design `D-nn` on `screens/SHEET-n.png` (the audit result and the first page of `REFERENCE-PRD-2.md` attach SHEET-1; `read_image` the other sheets and the full screenshot each `D-nn` block names, at most 4 per request). Every recorded screen (`S-nn`) is cited by a requirement or left out by an `EXCLUDE` requirement that cites it; `validate_prd` refuses silence.
 
 ## 0a. Work as a senior product designer
 
@@ -41,45 +41,49 @@ Principles to apply, each visible in the capture:
 
 ## 1. Read cheaply
 
-- `read_file` with line ranges, `search_code`, `list_files`. Never print a large file twice.
+- `read_file` with line ranges, `search_code`, `list_files`. Never print a large file twice. Send independent reads in one response: they run in parallel.
+- The harness tracks what you read and wrote: no `expected_sha256` needed, no read-back after a write. If a file changed since you saw it, the refusal shows the change; apply your edit to that. `cat`/`sed -n`/`head`/`tail` on one file are served as `read_file`.
+- The harness's own checks are tools: `validate_prd`, `validate_design`. Its source is not part of the task; do not look for it.
 - After one read of each PRD, write `NOTES.md` (mandatory ids, screens and states, unknowns). Work from it after that.
 - Large known data: convert it with one deterministic command or script. Never retype it.
 
 ## 2. Stage A: creative direction (DIRECTIONS.md). Exit: alternatives rendered and compared, one recommended
 
-Enforced: the harness refuses DIRECTIONS.md, `directions/` captures and DESIGN.md until `android-app-build`, `frontend-design`, `ui-ux-pro-max` and `impeccable-native-references` are loaded, and refuses to create DESIGN.md until DIRECTIONS.md exists and one screen has two device captures in `directions/` that differ visibly.
+Enforced: the harness refuses DIRECTIONS.md, `directions/` captures and DESIGN.md until `android-app-build` (and `impeccable-native-references` when offered) are loaded, and refuses to create DESIGN.md until DIRECTIONS.md holds three structurally different directions and two screens of each are device-captured in `directions/`.
 
-1. Load `frontend-design` (direction and originality) and `ui-ux-pro-max` (its header names its scripts directory), then search it for this product: `python3 <scripts directory>/search.py "<product type and mood>" --domain style|color|typography --max-results 3`, and `--stack flutter` (or `jetpack-compose`). Drop results whose platform is Web or that are landing-page patterns, and say so. List each query and the result ids you adopted or rejected, and why. If the package is not readable in the sandbox, write that the search was blocked; never claim results you did not get.
+1. Start from the product, not from a style catalogue: who opens this app, in what moment, wanting to feel what; what the eye must meet first on Home; which content categories must look different from each other; what the references got right and wrong (section 0a). Web style databases and landing-page skills are not used for mobile direction: a search by mood words returns the same few looks for every product (live: "calm, reading" returned a monochrome e-ink style). Any outside source is research and never picks the direction.
 2. Read the platform reference for the target: `skill_read android-app-build references/platform-android.md` (and `platform-ios.md` when iOS is a target), plus `impeccable-native-references` `references/android.md` / `ios.md`.
-3. Write 2-3 directions that differ in **composition, hierarchy or primary interaction** (not only palette). For each: personality, what the eye meets first on Home and on the most content-heavy screen, colour roles, type, iconography, imagery and why the product needs it (or why it does not).
-4. **Render them.** Build the Home screen and the most content-intensive screen of each direction in the target framework (a switch in a debug-only file is enough), install, and `device_capture` each as `directions/<dir>-SCR-nn.png`. A direction that exists only as prose is not an alternative.
+3. Write three directions, each a `## <id> <title>` section (`<id>` one word, used in file names) with `- composition:`, `- hierarchy:`, `- navigation:` and `- primary interaction:` lines of at least six words, then colour roles, type, iconography, imagery and motion. Every pair must differ in at least two of those four structural lines: a palette swap or a reworded copy is the same direction and is refused.
+4. **Render them.** Build the Home screen and the most complex content screen of each direction in the target framework (a switch in a debug-only file is enough; one build for all three), install, and `device_capture` each as `directions/<id>-SCR-nn.png`: six captures. A direction that exists only as prose is not an alternative.
 5. Compare the captures on product fit, hierarchy, task efficiency, accessibility, platform fit and distinctiveness, citing the files. Recommend one. Record the source and licence of every visual reference and asset.
 
 Generic is a defect unless DESIGN.md gives a product reason: a Home made of equal-weight cards in a column; one tint for every surface; default typography for a reading or display-heavy product; icons with no colour role; empty two-thirds of a screen.
 
-## 3. Stage B: design contract (DESIGN.md). Exit: `python3 -m agent_harness.design` exits 0
+## 3. Stage B: design contract (DESIGN.md). Exit: `validate_design` passes
 
 Sections by name (numbering is free); the validator recomputes every claim:
+- `## Creative brief`: `- product identity:`, `- primary user goals:`, `- emotional goal:`, `- central visual idea:`, `- visual metaphor:`, `- interaction signature:`, `- negative patterns:`; each at least eight words beyond generic ones (modern, clean, premium, minimal, intuitive…): what the user sees, does and feels, and what this product must never look like.
 - `## Visual language`: one line each, concrete enough to build from: `- personality:`, `- colour:`, `- typography:`, `- iconography:`, `- imagery:`, `- composition:`, `- density:`, `- feedback:`, `- motion:`.
 - `## Tokens`: `| token | light hex | dark hex | use |` for at least `bg surface surface-alt ink ink-muted brand on-brand accent success danger outline`. Text pairs 4.5:1, icons/borders 3:1, both themes; stated ratios are recomputed and a wrong one fails.
 - `## Type`, `## Components` (anatomy, size, states; targets at least 48 dp on Android, 44 pt on iOS).
 - `## Screens`: one entry per PRD-2 screen, `- SCR-nn <name> (R-nn, …): reference: <app>:D-nn (or none: new screen); improve: <what fails in that screenshot> -> <our change>; hierarchy: <first, second, third and why>`, then the components top to bottom and the purpose of each major visual element.
-- `## Assets`: `| A-nn | purpose | placement (SCR-nn/state) | format | source | licence | path | sha256 | theme | a11y |`. `- none:` is only the operator's decision (`- none: operator decided <why>`). Otherwise give the product at least one visual device that carries its mood: `native-drawing` (painted gradients, shapes, a CustomPainter illustration), an icon-library set, or user-provided art. Sources: `icon-library:<name>`, `platform-symbol`, `original-vector`, `native-drawing` (no file: `-` for path and sha256), `user-provided`, `licensed:<terms>`. Image generation is not available unless the operator grants a generation capability; image *input* is not generation. Never download artwork, never use a reference app's or competitor's branding or illustrations. Files: decodable, at most 1 MB, SVG without scripts, event handlers or external references, and referenced by code.
+- `## Assets`: `| A-nn | purpose | placement (SCR-nn/state) | format | source | licence | path | sha256 | theme | a11y |`. `- none:` passes only when the operator recorded that decision for the run (`--objective-no-imagery`); writing "operator decided" yourself does not make it one. Otherwise give the product at least one visual device that carries its mood: `native-drawing` (painted gradients, shapes, a CustomPainter illustration), an icon-library set, or user-provided art. Sources: `icon-library:<name>`, `platform-symbol`, `original-vector`, `native-drawing` (no file: `-` for path and sha256), `user-provided`, `licensed:<terms>`. Image generation is not available unless the operator grants a generation capability; image *input* is not generation. Never download artwork, never use a reference app's or competitor's branding or illustrations. Files: decodable, at most 1 MB, SVG without scripts, event handlers or external references, and referenced by code.
 - `## Coverage`: every mandatory `R-nn` on its own, with its screen/state or `BG-nn`.
-- Motion 300 ms or less and none under reduced motion; empty/loading/error text; system insets.
+- `## Motion`: `| M-nn | trigger | purpose | duration ms (50-500) | reduced-motion behaviour |` for each meaningful transition, selection, progress and completion feedback; nothing moves without a purpose. Empty/loading/error text; system insets.
+- When you build or fix one screen, call `screen_context(screen)`: its requirements, acceptance criteria, design entry, tokens, assets, motion, UX rows, captures and open review findings in one result.
 
-Run `python3 -m agent_harness.design DESIGN.md --prd1 PRD-1.md --prd2 PRD-2.md --src <app>/lib` (the harness source is granted read-only). Exit 0 PASS, 1 FAILED, 2 PARTIAL (a check did not run: give `--src`), 3 BLOCKED (PRDs unusable).
+Run `validate_design` (`design`, `prd1`, `prd2`, `src: <app>/lib`): the gate's own check. PASS, FAILED, PARTIAL (a check did not run: give `src`), BLOCKED (PRDs unusable).
 
 ## 4. Stage C: interactive prototype. Exit: the harness accepts the submission, then STOP
 
 - Build in the target framework, so production keeps these components and screens. Implement the tokens as the theme (Flutter: `references/flutter-theme.md`); colour literals only in the theme/token file.
 - Realistic fixture data; every prototype-only behaviour labelled `// PROTOTYPE:` and listed in the limitations file.
 - Every approved-scope screen and state is reachable by tapping. A static image is not a prototype.
-- Make every PRD-2 state an initial route `/SCR-nn-<state>` (`/SCR-nn` for default), read from `PlatformDispatcher.instance.defaultRouteName` (Flutter) and marked `// PROTOTYPE:`. Then a capture is two calls: `device_launch(route=...)`, `device_capture`. Do not tap through the app to reach a state.
-- Freeze, then capture: finish the code and fix the layout findings first, build once, `device_install`, then capture every state from that one build as `<screenshots>/SCR-nn-<state>.png` (`SCR-nn.png` for default). Only captures of the installed, bound build count; nothing else goes in that folder. After a code change, retake only the files the capture result or the harness names.
+- Make every PRD-2 state an initial route `/SCR-nn-<state>` (`/SCR-nn` for default), read from `PlatformDispatcher.instance.defaultRouteName` (Flutter) and marked `// PROTOTYPE:`. Then capture all states in one call: `device_capture_routes(captures=[{route, path}, …])`; it returns one numbered contact sheet. Do not tap through the app to reach a state.
+- Freeze, then capture: finish the code and fix the layout findings first, build once, `device_install`, then capture every state from that one build (the harness refuses a capture into the screenshots or directions folder once the source, dependencies, assets or native config changed after the installed build: rebuild and install first) as `<screenshots>/SCR-nn-<state>.png` (`SCR-nn.png` for default). Only captures of the installed, bound build count; nothing else goes in that folder. After a code change, retake only the files the capture result or the harness names.
 - Every `device_capture` result carries the captured image: look at it and judge it against section 0a before the next capture. Capturing into the screenshots folder needs `app-design-review` loaded.
 - Write `REVIEW.md` beside DESIGN.md: one `app-design-review` finding line per capture file (or `pass | <file> | <what you checked>`); fix what it finds.
-- The harness refuses a prototype whose screens copy a reference's wording, or where two thirds of the screens are monochrome.
+- The harness refuses a prototype whose screens copy a reference's wording. Colour share and empty bands are measured and reported, never a pass mark: an independent review judges them against the creative brief.
 - Each capture returns the harness's objective findings (touch targets, labels, system-bar overlap, clipping) measured with the device's own density and insets: fix them or list why they stand.
 - If image input is not available to you, say that visual review is blocked. Never claim to have judged a screenshot you did not see. Your own review is a self-check, never the independent review.
 - Then finish. If the harness answers "not ready", fix exactly what it lists. Do not start production logic in this stage.

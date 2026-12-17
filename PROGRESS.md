@@ -706,3 +706,23 @@ Budget terms kept apart: provider context capacity (1,048,576 documented; `--con
   - ADR-0005:35 mounts the real workspace instead of a staged snapshot;
   - ADR-0010:116 has no dev-local grant (plan WEB01);
   - ADR-0011 re-orders §18.
+
+## ADR-0019 (2026-12-16/17): context runtime, tool interface and independent design review
+
+Offline-verified, not live-verified. Record: `docs/design.md#adr-0019`; per-requirement classification:
+`docs/evidence/adr0019/implementation-status.json`; evidence bundle: `docs/evidence/adr0019.json`.
+
+- Baseline `35ba9d2`: 352 passed, 18 skipped. The journal-measured waste of the last live run is 46.0 %, counting each request
+  once.
+- Built and tested with MOCK models and journal replay:
+  - harness-owned file revisions;
+  - batch-ordered read keys and evidence reuse after pruning;
+  - a working-knowledge block (requirements, operator decisions, files, build, failed strategies);
+  - an estimator anchor kept through pruning;
+  - shell-read normalization and failure-output projection;
+  - validate_prd, validate_design, device_capture_routes and screen_context;
+  - the measured model profile;
+  - the creative brief, structural directions, UX matrix and motion contract;
+  - the independent review worker with bounded repair;
+  - build-manifest stale-capture refusal.
+- Not done: see the "Not built" and "Blocked on the operator" lists in the ADR record. No §37 target is measured.

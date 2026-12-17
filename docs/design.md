@@ -2560,3 +2560,94 @@ or sleep), app-design-review 3.1.0 (`read_image` captures; announce-only control
 Not done: stage-scoped fresh context (the operator target and pruning order cover it until measured, §12); separate adb
 servers per run (concurrent runs shared one, unproven as a cause); an independent-review record (§3); `docs/evidence/` is
 still gitignored. Savings are not measured yet: the next live run must report requests and input tokens per capture.
+
+### ADR-0019: evidence-preserving context, harness-owned revisions, independent design review
+
+Status: **in progress (offline-verified; not live-verified)**. Dates: 2026-12-16/17. Baseline `35ba9d2` (352 passed, 18 skipped).
+Final test counts, lint, types and the ledger run are in `docs/evidence/adr0019.json`. **No live inference ran after the changes:
+no token, request, quality or originality improvement is claimed.** Per-requirement classification:
+`docs/evidence/adr0019/implementation-status.json`. Measurements: `docs/evidence/adr0019/` (journal-measured baseline, waste
+classes, context composition, model profile, research adaptation).
+
+#### Measured baseline (journal of the two-Bible runs)
+
+130.8M tokens, 1,311 requests, 1,453 tool calls; 90.6 % of requests carried one call. Waste is 46.0 % when each carrying
+request is counted once; the earlier "55 %" double-counted overlapping classes. Largest classes:
+- re-reads after pruning: 17.96M;
+- REPEATED refusals: 14.80M;
+- harness-source reads: 13.35M;
+- re-reads while the original was still in context: 7.69M;
+- scratch scripts: 6.56M.
+
+The context estimator was within 2.1 % at p95 on 1,101 requests, but 70 % too high on the 210 requests after a compaction.
+
+#### Decisions
+
+1. **The harness owns file revisions** (§9).
+   - `expected_sha256` is optional on write_file, edit_file, apply_patch, device_capture and device_capture_routes.
+   - An edit needs the current revision seen. A full replacement needs the whole file seen or written.
+   - A refusal carries the text or diff the model lacks, and that text then counts as seen.
+   - Commands that change seen files are reported. A resumed run rebuilds this from the journal, on the event loop.
+   - The IDE dirty-buffer guard now applies without a code index (a bug found by §35's test).
+2. **Read keys follow batch order** (§9.2). Cache keys include the run's policy digest (§10).
+3. **Evidence reuse** (§10). Still in context: REPEATED, without a history hint. Pruned: the read runs again. A REPEATED answer
+   is never progress.
+4. **Working knowledge** (§6–7, L0/L1). After pruning, a block rebuilt from harness records only goes at the end of the request.
+   It holds:
+   - files with their revision and changed/deleted state;
+   - the installed build, captures and loaded skills;
+   - failed strategies and the operator's design decisions;
+   - the bound PRD-1's mandatory requirements, last, so a cut never drops them.
+
+   Skill bodies of pipeline steps behind the run are prunable. The size estimate counts the block once.
+5. **Estimator** (§8.2). A prune keeps the measured anchor, less the removed text at 4 chars/token. The reserve rises from 5 %
+   to 8 % (worst measured under-estimate 7.6 %).
+6. **Shell reads** (§11). A run_command that only prints lines of one workspace file is served as read_file. Replay: 42 of 506
+   logged shell reads.
+7. **Output projection** (§12). Failed command output over 8k characters is answered with its error lines, from anywhere in the
+   log. The full text is stored first.
+8. **Compound tools** (§13, §17, §25).
+   - `validate_prd`, `validate_design`: the gate's own checks, so no run needs the harness source.
+   - `device_capture_routes`: route launch plus capture per state, one contact sheet. Live: 78 launch+capture pairs.
+   - `screen_context`: one screen's packet compiled from the bound documents and the journal.
+9. **Model profile** (§18). `python -m agent_harness.profile <state db>` measures it from journals. Capabilities a journal cannot
+   show are reported NOT_QUALIFIED.
+10. **Design contract** (§21–28, §32).
+    - Web style skills no longer gate mobile design.
+    - Three structural directions with six captures.
+    - G11 creative brief; G12 motion table (50–500 ms with reduced-motion behaviour).
+    - PRD-2 UX improvement matrix, required once a reference was audited; it must cite audited evidence and existing
+      requirements.
+    - "No imagery" only from `--objective-no-imagery`.
+    - The colour floor is removed from readiness. Colour share and blank bands are advisory findings for the reviewer.
+11. **Independent review** (§19, §30–31, `review.py`).
+    - The operator names the reviewer (`--review-model`). It runs only when the deterministic readiness checks hold.
+    - It scores 7 weighted dimensions 0–3 and never sees REVIEW.md. Findings must cite a capture it was shown.
+    - Under 2 or a critical finding returns to the builder, at most 3 times, then goes to the operator with the review.
+    - Missing, failing or off-schema review gives `VISUAL_REVIEW_BLOCKED`, never a pass.
+    - Reviewer identity, its relation to the builder, prompt digests and capture digests are recorded. Usage is charged to the
+      run.
+12. **Build manifest** (§33). device_install records the digests of source, dependency lock, assets and native configuration
+    with the APK. A capture into the screenshots or directions folders is refused (`STALE_BUILD`) once they changed. Toolchain
+    and build command are recorded as unknown.
+13. **Rollback** (§7.1). A failed context rewrite restores ctx and the history, not only the generation.
+
+#### Not built, by measurement or by §40
+
+- **Stage-scoped tool schemas.** About 4k tokens of schemas, of which ~800 are removable per stage, and 89 % of input is cached.
+- **Skill auto-activation.** The live run had 2 dependency refusals in 1,311 requests.
+- **Explorer worker.** Its measured use was the source grant.
+- **ContextFrame compiler and knowledge tables.** The facts are derivable from the journal.
+- **L2 summarization and L3 resets.** No measured window exhaustion.
+- **Blocker classes, adaptive targets, the remaining compound tools, the creative pivot step, functional-vs-design
+  projections, and asset placement or repetition detection in captures.**
+
+#### Blocked on the operator
+
+- Skill re-approval (android-app-build 3.3.0, app-design-review 3.3.0).
+- Removing the source grant from the run argv.
+- Choosing a reviewer model.
+- Human-rated examples for rubric calibration (§31).
+- A cumulative budget for the §36 benchmark sequence.
+
+All §37 targets are therefore unmeasured. iOS is not verified: there is no Apple build host.

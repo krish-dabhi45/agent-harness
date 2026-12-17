@@ -747,7 +747,7 @@ def test_kernel_verification_runs_inside_sandbox(ws,tmp_path):
         s=State(tmp_path/'s.db'); t=Tools(ws,Executor(ws,'sandbox'))
         try:
             k=Kernel(Scripted(turns),t,s); rid=k.create('fix',verify=[PY,'check.py'])
-            status,data=await k.run(rid); assert status=='checks_passed',data.get('verification')
+            status,data=await k.run(rid); assert status=='checks_passed',(data.get('reason'),data.get('verification'))
             assert 'run_command' in t.entries and data['policy']['executor']=='sandbox'
         finally: await t.close(); s.close()
     run_sandbox(case())

@@ -81,7 +81,8 @@ def test_every_recorded_screen_is_cited_or_explicitly_left_out():
     """Live: an app's reading plans (12 recorded states) were dropped from the PRD and nothing noticed."""
     prd1 = ('## Requirements\n- R-01 · Home · mandatory · RETAIN [evidence: a:S01]\n## Acceptance criteria\n- R-01: Home shows notes.\n')
     prd2 = ('## Screen inventory\n- SCR-01 · Home · states: default\n## Navigation graph\n- SCR-01 -> SCR-01 · refresh\n'
-            '## Requirement mapping\n| R-01 | SCR-01 |\n')
+            '## Requirement mapping\n| R-01 | SCR-01 |\n'
+            '## UX improvements\n| UX-01 | a:S01 | R-01 | the newest note sits below every older note | newest first under date headers | the latest note is reached at once | count scrolls to reach the newest note | the newest note is visible with no scroll |\n')
     r = check_pair(prd1, prd2, {'a:S01', 'a:S02', 'a:E01'})
     assert r['problems'] == ['a:S02: a screen the audit recorded is cited by no requirement (cite it, or leave it out with an EXCLUDE requirement that cites it and gives the rationale)']
     prd1x = prd1.replace('## Acceptance', '- R-02 · Plans · optional · EXCLUDE [evidence: a:S02] [rationale: operator scope]\n## Acceptance')

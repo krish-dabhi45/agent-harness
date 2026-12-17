@@ -532,7 +532,23 @@ SCREEN = re.compile(r'^\s*-\s+(SCR-\d{2,})\s+·\s+([^·]+?)(?:\s+·\s+states:\s*
 def _sections(md):
     return {p.split('\n', 1)[0].strip(): (p.split('\n', 1)[1] if '\n' in p else '').split('\n') for p in re.split(r'^## +', md, flags=re.M)[1:]}
 
-def check_pair(prd1_md, prd2_md, evidence_ids=None, mandatory_in_all=False):
+def ux_improvements(section, reqs, evidence_ids):
+    """ADR-0019 §27: problems with PRD-2's UX improvement matrix. Each row: | UX-nn | reference evidence id | R-ids | observed problem |
+    proposed change | user benefit | measurement method | acceptance condition |. Evidence must be an id the audit recorded (a
+    "<ref>:" prefix may name the reference): a defect the audit never saw is not an improvement over it."""
+    rows = [c for line in section for c in [[x.strip() for x in line.strip().strip('|').split('|')]] if re.fullmatch(r'UX-\d{2,}', c[0])]
+    if not rows: return ['PRD-2: "## UX improvements" has no "| UX-nn | evidence | R-ids | observed problem | change | benefit | measurement | acceptance |" row (feature parity is the minimum, not the objective)']
+    known = {i.split(':')[-1] for i in evidence_ids or ()}; bad = []
+    for c in rows:
+        if len(c) < 8 or any(not x or x == '-' for x in c[:8]): bad.append(f'{c[0]}: needs all eight fields'); continue
+        uid, ev, rs, problem, change, benefit, how, accept = c[:8]
+        bad += [f'{uid}: cites {e}, which no audit evidence defines' for e in (x.strip() for x in ev.split(',')) if e and evidence_ids is not None and e.split(':')[-1] not in known]
+        bad += [f'{uid}: names {r}, which PRD-1 does not define' for r in re.findall(r'R-\d{2,}', rs) if r not in reqs]
+        if not re.findall(r'R-\d{2,}', rs): bad.append(f'{uid}: names no PRD-1 requirement it serves')
+        bad += [f'{uid}: {n} "{v[:40]}" is under 5 words' for n, v in (('observed problem', problem), ('measurement', how), ('acceptance', accept)) if len(v.split()) < 5]
+    return bad
+
+def check_pair(prd1_md, prd2_md, evidence_ids=None, mandatory_in_all=False, ux_evidence=None):
     """Problems with a target PRD-1/PRD-2 pair, plus what the operator must see (exclusions, unknowns). evidence_ids: the
     audit evidence ids that exist (with an optional '<reference>:' prefix for multi-reference synthesis); None skips that check.
     mandatory_in_all: a mandatory requirement must cite evidence from every reference (the operator's 'common to all apps')."""
@@ -595,6 +611,8 @@ def check_pair(prd1_md, prd2_md, evidence_ids=None, mandatory_in_all=False):
             elif state and state not in screens[scr]: bad.append(f'{cells[0]} maps to {t}: {scr} has no state "{state}"')
             else: mapped.setdefault(cells[0], []).append(t)
     bad += [f'{r}: mandatory but mapped to no screen, state or background behaviour' for r, (n, _) in reqs.items() if n == 'mandatory' and r not in mapped]
+    # ADR-0019 §27: a redesign of audited references states what it improves, with evidence; required once references exist
+    if (ux := ux_evidence if ux_evidence is not None else evidence_ids) is not None: bad += ux_improvements(b.get('UX improvements', ()), reqs, ux)
     by = lambda d: sorted(r for r, (_, x) in reqs.items() if x == d)
     return {'problems': bad, 'valid': not bad, 'requirements': len(reqs), 'mandatory': sum(n == 'mandatory' for n, _ in reqs.values()),
             'screens': len(screens), 'states': sum(map(len, screens.values())), 'background': len(bg),

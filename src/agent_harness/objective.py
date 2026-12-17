@@ -31,7 +31,7 @@ DECISIONS = ('approve', 'reject', 'revise')
 CONTINUABLE = ('budget_exhausted', 'incomplete')
 MAX_SEGMENTS = 10
 
-def create(data, text, *, budget_tokens=None, budget_seconds=None, max_segments=MAX_SEGMENTS, constraints=(), budget_requests=None, max_repairs=None, gate=None, scope=None):
+def create(data, text, *, budget_tokens=None, budget_seconds=None, max_segments=MAX_SEGMENTS, constraints=(), budget_requests=None, max_repairs=None, gate=None, scope=None, no_imagery=None, reviewer=None):
     """Attach an objective to a new run's data. Budgets are cumulative over all segments, continuations and repair messages;
     None = no limit of that kind. requests counts physical provider attempts (retries included); repairs counts repair
     messages (failed operator checks returned to the model, kernel or driver)."""
@@ -55,6 +55,14 @@ def create(data, text, *, budget_tokens=None, budget_seconds=None, max_segments=
     if scope is not None: data['objective_state']['scope'] = list(scope)
     if gate is not None:
         data['objective_state']['gate'] = {'stage': 'prototype', 'status': 'open', 'bind': dict(gate), 'submitted': None, 'decisions': []}
+        # ADR-0019 §26: "no imagery" is the operator's recorded decision, made where the model cannot write (live: the model wrote
+        # "none: operator decided" into DESIGN.md itself)
+        if no_imagery: data['objective_state']['gate']['operator'] = {'imagery_none': str(no_imagery)[:500]}
+        # ADR-0019 §31: the independent reviewer is an explicit operator choice, never a hidden fallback to another model
+        if reviewer is not None:
+            if not isinstance(reviewer, dict) or set(reviewer) != {'provider', 'model'} or not all(isinstance(v, str) and 0 < len(v) <= 200 for v in reviewer.values()):
+                raise ValueError('objective reviewer must be {"provider": ..., "model": ...}')
+            data['objective_state']['gate']['reviewer'] = dict(reviewer)
     return data['objective_state']
 
 def brief(bind):
@@ -65,7 +73,9 @@ def brief(bind):
             'the real screens, components and navigation in the target framework, every screen reachable by tapping, realistic fixture data '
             'instead of real persistence or logic, each prototype-only behaviour marked "PROTOTYPE:" in code. Build it, install it with device_install, then capture '
             'every PRD-2 screen state with device_capture as <screenshots>/SCR-nn-<state>.png (SCR-nn.png for default). Required files: ' + ', '.join(f'{r}: {p}' for r, p in bind.items()) + '. '
-            'Before DESIGN.md: DIRECTIONS.md and directions/<direction>-SCR-nn.png device captures of at least two visibly different directions. Every capture comes back as an image: look at it. '
+            'Before DESIGN.md: DIRECTIONS.md with three directions that differ in structure, not only colour (one "## <id> <title>" section each with "- composition:", "- hierarchy:", "- navigation:" and "- primary interaction:" lines), '
+            'and directions/<id>-SCR-nn.png device captures of the home screen and the most complex content screen in each direction. Every capture comes back as an image: look at it. '
+            'Check the PRD pair with validate_prd and DESIGN.md with validate_design (the gate\'s own checks). '
             'Review every capture in REVIEW.md (beside DESIGN.md). Steps that need an approved skill are refused until it is loaded (see skill_load). '
             'Then finish your reply. The harness recomputes readiness before the operator sees anything: a valid PRD pair, a passing design contract '
             '(agent_harness.design on DESIGN.md and the source), one device capture per screen state from the installed build (files you wrote yourself do not count), '
@@ -91,30 +101,65 @@ def design_changed(o, root):
     now = _digests(root, g['bind'], GATE_FROZEN)
     return [f'{r} ({g["bind"][r]})' for r, d in now.items() if d != g['submitted']['digests'].get(r)]
 
+def capture_records(observations):
+    """Capture provenance from journaled observations: single captures and the items of a route capture (ADR-0019 §13)."""
+    for o in observations or ():
+        if not o: continue
+        if o.get('kind') == 'device_capture': yield o
+        elif o.get('kind') == 'device_captures': yield from (c for c in o.get('items') or () if c.get('kind') == 'device_capture')
+
 def _captures(evidence, package=None):
-    """{sha256: capture provenance} of successful device_capture actions journaled by the harness (never the model's files)."""
-    return {c['sha256']: c for c in evidence or () if c.get('kind') == 'device_capture' and c.get('sha256') and (package is None or c.get('package') == package)}
+    """{sha256: capture provenance} of successful device captures journaled by the harness (never the model's files)."""
+    return {c['sha256']: c for c in capture_records(evidence) if c.get('sha256') and (package is None or c.get('package') == package)}
 
 STAGE_A_DRIFT = 0.15  # shortcut: share of moved grid cells that makes two renders of one screen visibly different; drift sees palette as well as composition
+STRUCTURE = ('composition', 'hierarchy', 'navigation', 'primary interaction')  # what a direction must decide besides colour (ADR-0019 §24)
+DIRECTIONS = 3
+SAME_WORDS = 0.6  # shortcut: word overlap above which two directions' field states the same decision; an independent reviewer judges the renders
+
+def directions(text):
+    """{id: {field: value}} from DIRECTIONS.md: one "## <id> <title>" section per direction with "- field: value" lines."""
+    out = {}
+    for m in re.finditer(r'^##\s+([A-Za-z0-9]+)[^\n]*\n(.*?)(?=^##\s|\Z)', text, re.M | re.S):
+        out[m.group(1).lower()] = {k.strip().lower(): v.strip() for k, v in re.findall(r'^\s*[-*]\s+\**([A-Za-z ]+?)\**\s*:\s*(.+)$', m.group(2), re.M)}
+    return out
+
+def _overlap(a, b):
+    x, y = set(re.findall(r'[a-z]{3,}', a.lower())), set(re.findall(r'[a-z]{3,}', b.lower()))
+    return len(x & y) / max(1, min(len(x), len(y)))
 
 def stage_a(root, bind, evidence):
-    """Creative direction before the design contract (android-app-build §2): DIRECTIONS.md beside DESIGN.md and, in directions/,
-    at least one screen rendered on the device in two directions that look different. Problems, or [] when it holds."""
+    """Creative divergence before the design contract (ADR-0019 §24): DIRECTIONS.md beside DESIGN.md with three directions that
+    differ in structure (each pair in at least two of composition, hierarchy, navigation, primary interaction: a palette swap
+    differs in none), and in directions/ device captures of two screens per direction, one screen captured in at least two
+    directions that look different. Problems, or [] when it holds."""
     from . import design as D
     from .verify import digest
     base = (Path(root)/bind['design']).parent; caps = _captures(evidence); problems = []
     rel = lambda p: (p.relative_to(root)).as_posix()
-    if not (base/'DIRECTIONS.md').is_file(): problems.append(f'write {rel(base/"DIRECTIONS.md")} (2-3 directions that differ in composition, hierarchy or primary interaction)')
+    f = base/'DIRECTIONS.md'
+    if not f.is_file():
+        problems.append(f'write {rel(f)}: {DIRECTIONS} directions, each a "## <id> <title>" section with ' + ', '.join(f'"- {k}:"' for k in STRUCTURE) + ' lines')
+        dirs = {}
+    else:
+        dirs = directions(f.read_text(encoding='utf-8', errors='replace'))
+        if len(dirs) < DIRECTIONS: problems.append(f'{rel(f)} has {len(dirs)} "## <id> <title>" direction section(s); {DIRECTIONS} are needed')
+        problems += [f'{rel(f)} {d}: no "- {k}:" line of at least 6 words' for d, v in dirs.items() for k in STRUCTURE if len(v.get(k, '').split()) < 6]
+        ids = sorted(dirs)
+        same = [f'{a}/{b}' for i, a in enumerate(ids) for b in ids[i+1:] if sum(_overlap(dirs[a].get(k, ''), dirs[b].get(k, '')) < SAME_WORDS for k in STRUCTURE) < 2]
+        if same: problems.append(f'{rel(f)}: directions {", ".join(same)} differ in fewer than two of {", ".join(STRUCTURE)} (a palette or wording change is not a direction)')
     shots = [f for f in sorted((base/'directions').glob('*.png')) if digest(f) in caps] if (base/'directions').is_dir() else []
-    by = {}
+    by, per = {}, {}
     for f in shots:
-        if (m := re.search(r'SCR-\d{2,}', f.name)): by.setdefault(m.group(0), []).append(f.read_bytes())
+        if (m := re.match(r'([A-Za-z0-9]+)-(SCR-\d{2,})', f.name)):
+            by.setdefault(m.group(2), []).append(f.read_bytes()); per.setdefault(m.group(1).lower(), set()).add(m.group(2))
+    thin = [d for d in dirs if len(per.get(d, ())) < 2]
+    if thin: problems.append(f'device_capture two screens (home, most complex content screen) of direction(s) {", ".join(thin)} as {rel(base/"directions")}/<id>-SCR-nn.png ({len(shots)} device capture(s) there now)')
     if not any(D.drift(a, b) >= STAGE_A_DRIFT for v in by.values() for i, a in enumerate(v) for b in v[i+1:]):
-        problems.append(f'render Home (and the most content-heavy screen) in each direction, install, and device_capture them as {rel(base/"directions")}/<direction>-SCR-nn.png: '
-                        f'no screen has two captured directions that differ visibly ({len(shots)} device capture(s) there now)')
+        problems.append(f'no screen captured in two directions looks different on the device ({len(shots)} capture(s) in {rel(base/"directions")})')
     return problems
 
-def readiness(bind, root, evidence):
+def readiness(bind, root, evidence, operator=None):
     """ADR-0018 §3: whether a prototype is ready for the operator, recomputed from the files and the harness journal.
     Returns (problems, report). evidence: journaled device_capture/device_install provenance of this run."""
     from . import design as D
@@ -125,10 +170,14 @@ def readiness(bind, root, evidence):
     problems = [f'the gate binds no {r} (created before ADR-0018); readiness cannot be checked without it' for r in GATE_REQUIRED if r not in bind]
     problems += [f'{r} ({bind[r]}) is missing' for r in GATE_REQUIRED if r in bind and digest(root/bind[r]) == 'absent']
     if problems: return problems, {}
-    pair = check_pair(rd('prd1'), rd('prd2'))
+    # ADR-0019 §27: once a reference was audited, PRD-2 must state its evidence-backed UX improvements over it
+    from .prd import ID_LINE
+    audited = {i for f in sorted(root.glob('audit/*/EVIDENCE.md')) for i in ID_LINE.findall(f.read_text(encoding='utf-8', errors='replace'))}
+    pair = check_pair(rd('prd1'), rd('prd2'), ux_evidence=audited or None)
     problems += [f'PRD pair: {p}' for p in pair['problems']]
     src = root/bind['source']
-    con = D.contract(rd('design'), rd('prd1'), rd('prd2'), src_dir=src, root=src.parent, res_dir=next((d for d in (src.parent/'res', src.parent/'src'/'main'/'res') if (d/'values').is_dir()), None))
+    con = D.contract(rd('design'), rd('prd1'), rd('prd2'), src_dir=src, root=src.parent, res_dir=next((d for d in (src.parent/'res', src.parent/'src'/'main'/'res') if (d/'values').is_dir()), None),
+                     imagery_none=(operator or {}).get('imagery_none'))
     problems += [f'design contract {k}: {v["error"].removeprefix("AssertionError: ")}' for k, v in con['criteria'].items() if not v['ok']]
     problems += [f'design contract: {x}' for x in con.get('blocked', [])] + [f'design contract not checked ({k}): {v}' for k, v in con['not_checked'].items()]
     # screen/state coverage: one device capture per PRD-2 screen state, nothing else in the folder
@@ -159,9 +208,7 @@ def readiness(bind, root, evidence):
     # design quality the harness can measure (live: every screen one ink on one ground; a title copied from the reference)
     copied = sorted({f'{f.name} "{x["element"]}"' for f, c in used for x in c.get('findings') or () if x['check'] == 'copied-text'})
     if copied: problems.append('wording copied from a reference app (write our own words, recapture only these): ' + ', '.join(copied))
-    mono = [f.name for f, c in used if (c.get('look') or {}).get('coloured', 1) < D.MONOCHROME]
-    if used and len(mono) * 3 >= len(used) * 2:
-        problems.append(f'{len(mono)} of {len(used)} screens are monochrome (under {D.MONOCHROME:.0%} coloured): give colour roles a visible place (category, state, hero), then recapture: {", ".join(mono)}')
+    # ADR-0019 §32: no universal colourfulness floor blocks readiness; restraint is judged by the independent review against the brief
     # the builder's own review of the captures it saw (app-design-review §5): one line per capture file
     review = (root/bind['design']).parent/'REVIEW.md'; rtext = review.read_text(encoding='utf-8', errors='replace') if review.is_file() else ''
     unreviewed = [f.name for f, _ in used if f.name not in rtext]
@@ -170,14 +217,22 @@ def readiness(bind, root, evidence):
     env = next((c['env'] for _, c in used if c.get('env')), None)
     report = {'prd': {k: pair[k] for k in ('requirements', 'mandatory', 'screens', 'states')}, 'design_contract': con['classification'],
               'screens': len(used), 'states_required': sum(map(len, states.values())), 'environment': env,
-              'findings': findings, 'independent_review': 'none recorded: the implementing model cannot certify its own design'}
+              'findings': findings, 'independent_review': 'VISUAL_REVIEW_BLOCKED: not run'}
     return problems, report
 
 def _submit(o, root, evidence=None):
     """Freeze the prototype stage's artifacts for the operator's review when readiness holds; returns the readiness problems."""
     g = o['gate']
-    problems, report = readiness(g['bind'], root, evidence)
+    problems, report = readiness(g['bind'], root, evidence, g.get('operator'))
+    from . import review as R
+    rev = g.get('review')
+    # a failing independent review goes back to the builder, at most MAX_REVIEW_CYCLES times; then to the operator with it (§30)
+    if not problems and rev and rev['status'] == 'FAIL' and sum(r['status'] == 'FAIL' for r in g.get('reviews', ())) < R.MAX_REVIEW_CYCLES:
+        g['review'] = None  # the repaired prototype is reviewed again
+        return R.problems(rev) or [f'independent review failed: {R.summary(rev)}']
     if not problems:
+        report['independent_review'] = R.summary(rev)
+        if g.get('reviews'): report['review_history'] = [{k: r.get(k) for k in ('status', 'weighted', 'scores', 'at')} for r in g['reviews']]
         d = _digests(root, g['bind'])
         g.update(status='submitted', submitted={'at': time.time(), 'digests': d, 'id': hashlib.sha256(json.dumps(d, sort_keys=True).encode()).hexdigest()[:16], 'readiness': report})
     return problems
@@ -299,7 +354,7 @@ def decide(status, data, o, seg_start, evidence=None):
         if not (problems := _submit(o, data['root'], evidence)):
             rep = g['submitted']['readiness']
             return stop('awaiting_approval', f'prototype stage finished; submission {g["submitted"]["id"]} awaits the operator\'s design decision (approve, reject or revise): '
-                        f'{rep["screens"]} device captures, design contract {rep["design_contract"]}, {len(rep["findings"])} unresolved objective layout finding(s), independent review: none recorded')
+                        f'{rep["screens"]} device captures, design contract {rep["design_contract"]}, {len(rep["findings"])} unresolved objective layout finding(s), independent review: {rep["independent_review"]}')
         if (why := exhausted(o, data)): return stop('budget_limited', why)
         # the same unmet readiness twice: the model cannot fix it alone (a missing tool, a device problem); the operator decides
         key = hashlib.sha256(json.dumps(sorted(problems)).encode()).hexdigest()
@@ -358,8 +413,15 @@ async def pursue(k, rid, emit, pause=None):
         o['segment_at'] = time.time(); k.state.save(rid, st, data)  # lets the kernel's per-request gate count this segment's time
         seg_start = {'at': o['segment_at'], 'tokens': data.get('tokens_used', 0), 'mutations': data.get('mutations', 0), 'scoped_mutations': data.get('scoped_mutations', 0), 'device_new': (data.get('progress') or {}).get('device_new', 0)}
         status, data = await k.run(rid, pause_after_turns=pause)
-        evidence = [a['observation'] for a in k.state.actions(rid) if a['name'] in ('device_capture', 'device_install') and a['ok'] and a['observation']]
-        o = data['objective_state']; verdict, text = decide(status, data, o, seg_start, evidence)
+        evidence = [a['observation'] for a in k.state.actions(rid) if a['name'] in ('device_capture', 'device_capture_routes', 'device_install') and a['observation']]
+        o = data['objective_state']; g = o.get('gate')
+        # ADR-0019 §30: the independent review runs only on a prototype the deterministic checks accept (no tokens on one they refuse)
+        if g and g['stage'] == 'prototype' and status in ('checks_passed', 'unverified') and not readiness(g['bind'], data['root'], evidence, g.get('operator'))[0]:
+            from . import review as R
+            rec = await R.review(getattr(k, 'reviewer', None), data, data['root'], g['bind'], evidence, (data.get('context') or {}).get('max_images', 4), emit)
+            g['review'] = rec; g.setdefault('reviews', []).append(rec)
+            k.state.event(rid, 'review', {k2: rec.get(k2) for k2 in ('status', 'reason', 'scores', 'weighted', 'requests', 'tokens', 'reviewer')})
+        verdict, text = decide(status, data, o, seg_start, evidence)
         if verdict == 'continue': o['status'] = 'active'
         k.state.save(rid, status, data)
         ev = {'id': o['id'], 'status': o['status'], 'segment': o['segments'][-1], 'used': o['used'], 'stop_reason': o['stop_reason']}

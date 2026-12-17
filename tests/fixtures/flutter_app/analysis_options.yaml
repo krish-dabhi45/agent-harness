@@ -1,0 +1,4 @@
+# Kept in the repository so `flutter create` in CI does not add an include of flutter_lints (not a dependency here).
+analyzer:
+  language:
+    strict-casts: true

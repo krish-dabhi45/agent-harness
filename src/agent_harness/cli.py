@@ -64,6 +64,9 @@ def parser():
     p.add_argument('--objective-segments',type=int,default=10,metavar='N',help='Objective: most execution segments (default 10)')
     p.add_argument('--objective-requests',type=int,metavar='N',help='Objective: cumulative provider requests (retries included) over all segments')
     p.add_argument('--objective-repairs',type=int,metavar='N',help='Objective: cumulative repair messages (failed checks returned to the model)')
+    p.add_argument('--review-model',help='Objective gate: the model that independently reviews the prototype screenshots before the operator (ADR-0019 §31); without it the review is reported VISUAL_REVIEW_BLOCKED')
+    p.add_argument('--review-provider',choices=['openai','anthropic','fixture'],help='Provider of --review-model (default: --provider)')
+    p.add_argument('--objective-no-imagery',metavar='REASON',help='Objective gate: the operator decides this product ships without imagery or custom icons (DESIGN.md "- none:" is accepted only with it; ADR-0019)')
     p.add_argument('--objective-gate',action='append',default=[],metavar='ROLE=PATH',help='Objective: stop for a design decision when the prototype stage finishes; binds prd1, prd2, design, prototype, screenshots, source (required) and limitations, verification (ADR-0017, ADR-0018)')
     p.add_argument('--design',choices=['approve','reject','revise'],help='With --resume RUN_ID: your decision on the prototype awaiting approval (reject/revise need --note)')
     p.add_argument('--note',default='',help='With --design: what to change, or remarks recorded with the approval')
@@ -137,7 +140,8 @@ def start_settings(a):
     if a.objective: msg['objective']={'budget_tokens':a.objective_tokens,'budget_seconds':a.objective_seconds,'max_segments':a.objective_segments,'constraints':a.objective_constraint,
                                        'budget_requests':a.objective_requests,'max_repairs':a.objective_repairs,
                                        **({'gate':dict(x.split('=',1) for x in a.objective_gate)} if a.objective_gate else {}),
-                                       **({'scope':a.objective_scope} if a.objective_scope else {})}
+                                       **({'scope':a.objective_scope} if a.objective_scope else {}),**({'no_imagery':a.objective_no_imagery} if a.objective_no_imagery else {}),
+                                       **({'reviewer':{'provider':a.review_provider or a.provider,'model':a.review_model}} if a.review_model else {})}
     if a.strict_tokens: msg['strict_tokens']=True if a.strict_tokens=='reserve' else 'guaranteed'
     for k in ('max_turns','max_calls','max_seconds','max_tokens','context_window','context_target','max_output','max_images','reasoning_effort'):
         if getattr(a,k) is not None: msg[k]=getattr(a,k)

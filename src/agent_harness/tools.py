@@ -1,4 +1,4 @@
-import asyncio, base64, contextvars, errno, hashlib, json, os, posixpath, re, stat, tempfile, time
+import asyncio, base64, contextvars, difflib, errno, hashlib, json, os, posixpath, re, shlex, stat, tempfile, time
 from pathlib import Path
 import httpx
 from jsonschema import Draft202012Validator
@@ -15,13 +15,21 @@ MAX_RESULT=32_000
 # Pipeline steps and the approved skills they need (only those the operator offered in this run): tools._needs
 STEP_SKILLS={'audit':('device_audit',('app-audit',)),
              'prd':('writing the PRD pair',('app-audit','android-app-build')),
-             'design':('DIRECTIONS.md, directions/ captures and DESIGN.md',('android-app-build','frontend-design','ui-ux-pro-max','impeccable-native-references')),
+             # ADR-0019 §21: frontend-design and ui-ux-pro-max (web style databases; live: "calm + reading" -> E-Ink monochrome) no longer gate it
+             'design':('DIRECTIONS.md, directions/ captures and DESIGN.md',('android-app-build','impeccable-native-references')),
              'code':('writing the prototype source',('android-app-build',)),
              'review':('capturing the prototype screens',('app-design-review',))}
 LAUNCH_POLLS=5  # screen reads after a launch before a system window in front is reported
 SETTLE,LAUNCH_SETTLE=0.6,1.5  # seconds before reading the screen an action led to (the UI finishes its transition)
 # Model-visible preview of an output larger than MAX_RESULT; the full redacted text goes to the artifact store first.
 PREVIEW_HEAD,PREVIEW_TAIL=24_000,6_000
+SCREEN_CONTEXT_CHARS=12_000  # one screen's compiled packet (ADR-0019 §25)
+KEEP_RAW=256_000  # text kept per seen file, to answer a conflict with the change since the model's version
+DIFF_LINES=120    # diff lines shown in such a conflict
+# ADR-0019 §12: a failed command's long output is answered with its error lines, not its first 24k characters (live: Gradle and
+# Dart errors sit in the middle of 30-60k logs); the full output is stored first
+FAIL_VIEW=8_000
+ERROR_LINE=re.compile(r'\berror\b|exception|\bfailed\b|failure|fatal|undefined|unresolved|isn\'t defined|not found|\.(?:dart|kt|kts|java|py):\d+|Traceback|^e: ',re.I)
 HISTORY_PAGE=24_000  # chars per history_get/history_read page (stays under MAX_RESULT with its JSON wrapper)
 # Id of the tool call being executed (dependency provisioning journals its transitions under it).
 CALL_ID=contextvars.ContextVar('call_id',default=None)
@@ -91,8 +99,11 @@ class Tools:
         self.entries={}
         # Set by the kernel for the active run: artifact store and (state, run_id) for history tools.
         self.artifacts=None; self.history_source=None; self.protected=(); self._sheet=None
+        # ADR-0019 §9: what the model last saw of each file {rel: {'rev','full','raw'}}; the harness, not the model, keeps revisions
+        self.seen={}; self._seen_run=None
+        self.documents=documents  # IDE buffer state guards writes with or without a code index (ADR-0019 §35)
         self.register('list_files','List workspace entries, excluding common generated and secret paths.',schema({'path':P},[]),self.list_files,True)
-        self.register('read_file','Read numbered lines from a UTF-8 file and its SHA-256 for guarded edits.',schema({'path':P,'start':{'type':'integer','minimum':1},'end':{'type':'integer','minimum':1}},['path']),self.read_file,True)
+        self.register('read_file','Read numbered lines (default 200 from start) of a UTF-8 file. The harness remembers what you read and wrote: never re-read a file you just wrote (its content is what you sent), and send independent reads together in one response (they run in parallel).',schema({'path':P,'start':{'type':'integer','minimum':1},'end':{'type':'integer','minimum':1}},['path']),self.read_file,True)
         self.register('search_code','Search workspace text with ripgrep fixed-string matching.',schema({'query':S},['query']),self.search_code,True)
         if allow_write:
             # Text arguments: a string, or an array of lines (ADR-0014: a compatible endpoint cut multi-line string tool
@@ -105,19 +116,21 @@ class Tools:
             def build(fields,base):
                 props,alts={},[]
                 for f in fields: pr,al=text(*f); props.update(pr); alts.append(al)
-                sc={'type':'object','properties':{**base,**props},'required':list(base),'additionalProperties':False}
+                sc={'type':'object','properties':{**base,**props},'required':[k for k in base if k!='expected_sha256'],'additionalProperties':False}
                 choice=[a for a in alts if a]
                 if choice: sc['allOf']=[{'anyOf':[{'required':r} for r in a]} for a in choice]
                 return sc
             how=('Give text as an array of lines (content_lines/old_lines/new_lines; items must not contain newlines).' if line_args else
                  'Give text as a string (content/old_text/new_text) or as an array of lines (content_lines/old_lines/new_lines).')
-            self.register('write_file','Create or replace UTF-8 file. For replacement supply SHA-256 returned by read_file; use absent for new files. Prefer edit_file for changes to existing files. '+how+' content_lines are joined with newlines and end with one.',
+            # ADR-0019 §9: expected_sha256 is optional (live: 21 stale-hash refusals); without it the harness checks the file against what the
+            # model last read or wrote and answers a conflict with the change since then
+            self.register('write_file','Create or replace a UTF-8 file. Replacing an existing file needs that you read all of it (or wrote it) and nothing changed it since; the harness tracks this, so expected_sha256 is optional. Prefer edit_file for changes to existing files. '+how+' content_lines are joined with newlines and end with one.',
                 build([('content','content_lines')],{'path':P,'expected_sha256':H}),self.write_file,False)
-            self.register('edit_file','Replace one exact occurrence of old_text with new_text in an existing UTF-8 file. old_text must match exactly once (include surrounding lines). Requires SHA-256 from read_file. '+how,
+            self.register('edit_file','Replace one exact occurrence of old_text with new_text in an existing UTF-8 file you have read. old_text must match exactly once (include surrounding lines). expected_sha256 is optional: the harness tracks the version you read and returns the change if the file changed since. '+how,
                 build([('old_text','old_lines',True,1),('new_text','new_lines')],{'path':P,'expected_sha256':{'type':'string','pattern':'^[a-f0-9]{64}$'}}),self.edit_file,False)
-            change={'type':'object','additionalProperties':False,'required':['path','expected_sha256'],'properties':{'path':P,'expected_sha256':H,
+            change={'type':'object','additionalProperties':False,'required':['path'],'properties':{'path':P,'expected_sha256':H,
                 **text('content','content_lines',False)[0],**text('old_text','old_lines',False,1)[0],**text('new_text','new_lines',False)[0]}}
-            self.register('apply_patch',f'Change several files as one transaction (at most {MAX_PATCH_FILES}). Every change is checked before anything is written (path policy, SHA-256 from read_file or absent, exact single match for edits); if any write then fails, the files already written are restored. Each change: {{path, expected_sha256, content}} to create or replace, or {{path, expected_sha256, old_text, new_text}} to edit. '+how,
+            self.register('apply_patch',f'Change several files as one transaction (at most {MAX_PATCH_FILES}). Every change is checked before anything is written (path policy, the version you read (optional expected_sha256), exact single match for edits); if any write then fails, the files already written are restored. Each change: {{path, content}} to create or replace, or {{path, old_text, new_text}} to edit (expected_sha256 optional). '+how,
                 schema({'changes':{'type':'array','minItems':1,'maxItems':MAX_PATCH_FILES,'items':change}},['changes']),self.apply_patch,False)
         self.line_args=bool(line_args) and allow_write
         self.register('read_image','Read PNG/JPEG/WebP as actual multimodal model input; external provider receives bytes.',schema({'path':P},['path']),self.read_image,True)
@@ -173,8 +186,12 @@ class Tools:
                 self.register('device_clean_install',f'Uninstall {pkg} (its app data on the device is LOST) and install this APK. Only for a signing-key change or a protected test that needs fresh data; every call waits for the operator\'s approval.',
                     schema({**app,'path':P},['path']),self.device_clean_install,False)
             if allow_write:  # ADR-0017: prototype/production screenshots as workspace files, bytes exactly as the device captured them
-                self.register('device_capture',f'Save the current screen of {pkg} as a PNG in the workspace (exactly the device capture; refused when another app is in front). For prototype and verification evidence, e.g. prototype/screens/home-empty.png. expected_sha256: "absent" for a new file, else the current file\'s SHA-256.',
-                    schema({**app,'path':P,'expected_sha256':H},['path','expected_sha256']),self.device_capture,False)
+                self.register('device_capture',f'Save the current screen of {pkg} as a PNG in the workspace (exactly the device capture; refused when another app is in front). For prototype and verification evidence, e.g. prototype/screens/home-empty.png. A capture you took (or a file you read) at that path is replaced; expected_sha256 is optional.',
+                    schema({**app,'path':P,'expected_sha256':H},['path']),self.device_capture,False)
+                self.register('device_capture_routes',f'Capture many screen states of {pkg} in one call: for each item, start the app at its Flutter initial route (as device_launch route=) and save the screen to its path (as device_capture). '
+                    'Use it for the prototype screenshots once the build is installed and frozen. Returns per-item results and one numbered contact sheet image.',
+                    schema({**app,'captures':{'type':'array','minItems':1,'maxItems':40,'items':{'type':'object','additionalProperties':False,'required':['route','path'],
+                        'properties':{'route':{'type':'string','pattern':'^/[A-Za-z0-9_./-]{0,63}$'},'path':P}}}},['captures']),self.device_capture_routes,False)
             self.register('device_launch',f'Start {pkg} at its launcher screen (restart: force-stop it first) and return that screen. route: start a Flutter app at this initial route (e.g. "/SCR-09-format"), so one screen state is reached without tapping through the app.',schema({**app,'restart':{'type':'boolean'},'route':{'type':'string','pattern':'^/[A-Za-z0-9_./-]{0,63}$'}},[]),self.device_launch,False)
             self.register('device_audit',f'Explore {pkg} autonomously (deterministic; destructive, paid and external actions are not executed unless the operator authorized their labels), persist states, transitions and screenshots, and return the summary and a validated PRD (stored as an artifact). Items needing judgement are listed as needs_model. audit_id resumes an interrupted audit; max_steps and max_seconds are totals for the whole audit, so a resume after budget_exhausted must pass larger values.',
                 schema({**app,'max_steps':{'type':'integer','minimum':1,'maximum':500},'max_seconds':{'type':'integer','minimum':10,'maximum':3600},'audit_id':{'type':'string','pattern':'^[a-f0-9]{12}$'},
@@ -188,6 +205,15 @@ class Tools:
                 schema({'name':{'enum':sorted(self.skills.offered)},'offset':{'type':'integer','minimum':0}},['name']),self.skill_load,True)
             self.register('skill_read','Read one text resource file inside an approved skill\'s directory (path relative to it, as its instructions name it). Paged.',
                 schema({'name':{'enum':sorted(self.skills.offered)},'path':{'type':'string','minLength':1,'maxLength':512},'offset':{'type':'integer','minimum':0}},['name','path']),self.skill_read,True)
+        # ADR-0019 §17: the harness's own checkers as tools, so a run never needs read access to the harness source (live: a
+        # --sandbox-read grant of src/ for prdcheck.sh led to 200 reads of harness internals)
+        self.register('validate_prd','Validate a PRD-1/PRD-2 pair with the harness checker (the same check the objective gate applies). evidence: audit EVIDENCE.md files, as "REF=path" for multi-reference synthesis.',
+            schema({'prd1':P,'prd2':P,'evidence':{'type':'array','maxItems':8,'items':{'type':'string','minLength':1,'maxLength':1100}},'mandatory_in_all':{'type':'boolean'}},['prd1','prd2']),self.validate_prd,True)
+        self.register('validate_design','Check DESIGN.md against the PRD pair and the app source with the harness design contract (the same check the objective gate applies). src: the source directory (lib/ for Flutter).',
+            schema({'design':P,'prd1':P,'prd2':P,'src':P},['design','prd1','prd2']),self.validate_design,True)
+        self.register('screen_context','Everything needed to build or fix one PRD-2 screen, compiled from the bound PRD-1, PRD-2 and DESIGN.md and this run\'s captures and reviews: '
+            'its states and navigation, the requirements and acceptance criteria it serves, its design entry, tokens, assets, motion, UX improvements, the creative brief, and open findings. '
+            'Use it instead of re-reading the whole documents when you work on a screen.',schema({'screen':{'type':'string','pattern':'^SCR-\\d{2,}$'}},['screen']),self.screen_context,True)
         self.resolver=None
         if capability_resolver and allow_write and self.executor.mode in ('trusted-local','sandbox'):
             # Provisioning and tool runs use this run's executor: same backend, isolation and permission mode.
@@ -258,7 +284,7 @@ class Tools:
         """Effective permission surface; a resumed run must present the identical policy."""
         # history_* only read this run's own transcript: not a permission, so runs created before they existed still resume.
         # apply_patch grants nothing beyond write_file/edit_file (same paths, same checks): excluded for the same reason.
-        return {'tools':sorted(n for n in self.entries if not n.startswith('history_') and n!='apply_patch'),'executor':self.executor.mode,'image':self.executor.image,'read_paths':list(self.executor.read_paths)} \
+        return {'tools':sorted(n for n in self.entries if not n.startswith(('history_','validate_')) and n not in ('apply_patch','screen_context')),'executor':self.executor.mode,'image':self.executor.image,'read_paths':list(self.executor.read_paths)} \
             | ({'device':self.device_grant} if self.device_grant else {}) | ({'skills':self.skills.fingerprint()} if getattr(self,'skills',None) else {}) \
             | ({'approve':sorted(self.approve)} if self.approve else {}) | ({'line_arguments':True} if self.line_args else {}) \
             | ({'deny_commands':sorted(self.deny_commands)} if self.deny_commands else {}) \
@@ -287,6 +313,42 @@ class Tools:
     def _hash(self,rel):
         p=self.path(rel)
         return hashlib.sha256(self._read(p)).hexdigest() if os.path.lexists(p) else 'absent'
+    def _rel(self,p): return str(p)[len(self._root_prefix):].replace(os.sep,'/')  # p: a path() result (resolved, under root)
+    def _saw(self,p,rev,full,raw):
+        """Record what the model now knows of a file: its revision, whether all of it, and the text (for a later conflict's diff)."""
+        rel=self._rel(p); k=self.seen.get(rel)
+        try: st=os.stat(p); mark=(st.st_mtime_ns,st.st_size)
+        except OSError: mark=None
+        self.seen[rel]={'rev':rev,'full':full or bool(k and k['rev']==rev and k['full']),'raw':raw if len(raw)<=KEEP_RAW and b'\0' not in raw[:2048] else None,'stat':mark}
+    def _observed(self,rel): return self.seen.get(rel)
+    def _load_seen(self):
+        """A resumed run starts a new process: what the model saw is rebuilt once from the run journal (on the event loop: the
+        journal connection belongs to it, and file tools run in worker threads)."""
+        rid=self.history_source[1] if self.history_source else None
+        if rid is None or self._seen_run==rid: return
+        self._seen_run,self.seen=rid,{}  # another run's reads are not this conversation's knowledge
+        for a in self.history_source[0].actions(rid):  # journal order: a later observation replaces an earlier one
+            o=a.get('observation') or {}
+            if not a.get('ok'): continue
+            if o.get('kind')=='file_read': self.seen[o['path']]={'rev':o['revision'],'full':o.get('start')==1 and o.get('end',0)>=o.get('lines',1<<60),'raw':None,'stat':None}
+            for m in a.get('mutations') or ():
+                if m.get('after') and m['after']!='absent': self.seen[posixpath.normpath(str(m['path']))]={'rev':m['after'],'full':True,'raw':None,'stat':None}
+    def _expect(self,path,whole):
+        """ADR-0019 §9: the revision a write without expected_sha256 is checked against, or a CONFLICT that gives the model what it
+        lacks (the change since its version, or the file it never read), which then counts as seen. whole: a full replacement,
+        which needs all of the file known; an edit's exact old_text needs only the current revision."""
+        p=self.path(path)
+        if not os.path.lexists(p): return 'absent'
+        raw=self._read(p); cur=hashlib.sha256(raw).hexdigest(); rel=self._rel(p); k=self._observed(rel)
+        if k and k['rev']==cur and (k['full'] or not whole): return cur
+        if k and k['rev']!=cur and k.get('raw') is not None:
+            diff=list(difflib.unified_diff(k['raw'].decode('utf-8','replace').splitlines(),raw.decode('utf-8','replace').splitlines(),'your version','now',n=2,lineterm=''))
+            self._saw(p,cur,k['full'],raw)
+            return Result(False,f'Not written: {rel} changed after you last read or wrote it (a command, the operator or the editor). The change, now known to you (sha256={cur}):\n'
+                          +'\n'.join(diff[:DIFF_LINES])+(f'\n[... {len(diff)-DIFF_LINES} more diff lines]' if len(diff)>DIFF_LINES else '')+'\nApply your change to the current text.',code='CONFLICT')
+        r=self._read_text(path,1,None)
+        why=f'you have not read {rel}' if not k or k['rev']!=cur else f'replacing all of {rel} needs all of it read (you saw part); use edit_file for a change'
+        return Result(False,f'Not written: {why}. Its current text follows (now known to you); repeat the call based on it.\n'+r.text,code='CONFLICT',observation=r.observation)
     def _read_text(self,path,start=1,end=None):
         p=self.path(path); raw=self._read(p); lines=raw.decode('utf-8').splitlines()
         end=end if end is not None else start+199
@@ -294,7 +356,8 @@ class Tools:
         rev=hashlib.sha256(raw).hexdigest()
         # Typed identity of what the model was shown; output_sha is filled in after redaction (invoke).
         # path() returned a resolved path under root; slicing avoids pathlib.relative_to (~18 us, measured; D10 budget).
-        obs={'kind':'file_read','path':str(p)[len(self._root_prefix):].replace(os.sep,'/'),'revision':rev,'start':start,'end':min(end,len(lines))}
+        obs={'kind':'file_read','path':self._rel(p),'revision':rev,'start':start,'end':min(end,len(lines)),'lines':len(lines)}
+        self._saw(p,rev,start==1 and end>=len(lines),raw)
         return Result(True,f'sha256={rev}; lines={len(lines)}\n'+'\n'.join(f'{i}: {line}' for i,line in enumerate(lines[start-1:end],start)),observation=obs)
     async def read_file(self,**kw):
         r=await asyncio.to_thread(self._read_text,**kw)
@@ -344,10 +407,12 @@ class Tools:
             os.replace(tmp,p)
         finally:
             if os.path.exists(tmp): os.unlink(tmp)
-    def _write(self,path,content,expected_sha256,raw=None):
+    def _write(self,path,content,expected_sha256=None,raw=None,full=True):
         p=self.path(path); raw=content.encode('utf-8') if raw is None else raw
         # Evaluator files, expected outcomes and reference evidence the operator protected for this run (ADR-0012).
         if any(p==x or p.is_relative_to(x) for x in self.protected): raise PolicyError('protected path: the operator reserved it for verification or evidence')
+        if expected_sha256 is None and isinstance(e:=self._expect(path,True),Result): return e
+        expected_sha256=expected_sha256 or e
         if len(raw)>MAX_FILE: raise ValueError('file exceeds 1 MB limit')
         old=self._read(p) if os.path.lexists(p) else None
         actual=hashlib.sha256(old).hexdigest() if old is not None else 'absent'
@@ -359,7 +424,7 @@ class Tools:
             blob=self.blobs/actual
             if not blob.exists(): self._replace(blob,old)
         self._replace(p,raw)
-        after=hashlib.sha256(raw).hexdigest()
+        after=hashlib.sha256(raw).hexdigest(); self._saw(p,after,full,raw)  # full: the model sent all of it (an edit knows what it knew)
         return Result(True,f'wrote {len(raw)} bytes; sha256={after}',mutations=[{'path':path,'before':actual,'after':after}])
     @staticmethod
     def _edited(raw,old_text,new_text):
@@ -370,11 +435,12 @@ class Tools:
         n=text.count(old_text)
         if n!=1: return Result(False,f'old_text matched {n} times; it must match exactly once. Include more surrounding lines.',code='CONFLICT')
         return text.replace(old_text,new_text,1)
-    def _edit(self,path,old_text,new_text,expected_sha256):
+    def _edit(self,path,old_text,new_text,expected_sha256=None):
+        if expected_sha256 is None and isinstance(expected_sha256:=self._expect(path,False),Result): return expected_sha256
         raw=self._read(self.path(path)); actual=hashlib.sha256(raw).hexdigest()
         if actual!=expected_sha256: return Result(False,f'edit conflict; expected {expected_sha256}, current {actual}. Read again before editing.',code='CONFLICT')
-        new=self._edited(raw,old_text,new_text)
-        return new if isinstance(new,Result) else self._write(path,new,expected_sha256)
+        new=self._edited(raw,old_text,new_text); k=self._observed(self._rel(self.path(path)))
+        return new if isinstance(new,Result) else self._write(path,new,expected_sha256,full=bool(k and k['full'] and k['rev']==actual))
     def _patch(self,changes):
         """T01: all-or-nothing multi-file change. Preconditions for every file are checked before the first write; a later
         write failure restores the files already written (from preimages held in memory), then reports what remains."""
@@ -385,20 +451,22 @@ class Tools:
             if ('content' in c)==('old_text' in c) or ('old_text' in c)!=('new_text' in c): return Result(False,f'{c["path"]}: give content, or old_text with new_text',code='INVALID_ARGUMENT')
             p=self.path(c['path'])
             if any(p==x or p.is_relative_to(x) for x in self.protected): raise PolicyError(f'{c["path"]}: protected path: the operator reserved it for verification or evidence')
+            if (exp:=c.get('expected_sha256')) is None and isinstance(exp:=self._expect(c['path'],'old_text' not in c),Result):
+                return Result(False,f'{c["path"]}: {exp.text}\nNothing was written.',code=exp.code,observation=exp.observation)
             old=self._read(p) if os.path.lexists(p) else None
             actual=hashlib.sha256(old).hexdigest() if old is not None else 'absent'
-            if actual!=c['expected_sha256']: return Result(False,f'{c["path"]}: edit conflict; expected {c["expected_sha256"]}, current {actual}. Nothing was written.',code='CONFLICT')
+            if actual!=exp: return Result(False,f'{c["path"]}: edit conflict; expected {exp}, current {actual}. Nothing was written.',code='CONFLICT')
             if 'old_text' in c:
                 if old is None: return Result(False,f'{c["path"]}: cannot edit a file that does not exist',code='NOT_FOUND')
                 new=self._edited(old,c['old_text'],c['new_text'])
                 if isinstance(new,Result): return Result(False,f'{c["path"]}: {new.text} Nothing was written.',code=new.code)
             else: new=c['content']
             if len(new.encode('utf-8'))>MAX_FILE: return Result(False,f'{c["path"]}: file exceeds 1 MB limit. Nothing was written.',code='INVALID_ARGUMENT')
-            plan.append((c['path'],new,actual,old))
+            k=self._observed(self._rel(p)); plan.append((c['path'],new,actual,old,'content' in c or bool(k and k['full'] and k['rev']==actual)))
         done=[]
         try:
-            for path,new,before,old in plan:
-                r=self._write(path,new,before)
+            for path,new,before,old,full in plan:
+                r=self._write(path,new,before,full=full)
                 if not r.ok: raise RuntimeError(r.text)
                 done.append((r.mutations[0],old))
         except Exception as exc:
@@ -437,16 +505,20 @@ class Tools:
     def intent(self,call):
         """Journal record for a validated call, computed before any effect."""
         entry=self.entries.get(call.name)
-        effect='none' if call.error or not entry else 'read' if entry[2] else 'file_write' if call.name in ('write_file','edit_file','device_capture') else 'file_patch' if call.name=='apply_patch' else 'exec'
+        effect='none' if call.error or not entry else 'read' if entry[2] else 'file_write' if call.name in ('write_file','edit_file','device_capture') else 'file_patch' if call.name in ('apply_patch','device_capture_routes') else 'exec'
         i={'call_id':call.id,'name':call.name,'effect':effect,'args_digest':hashlib.sha256(json.dumps(call.arguments,sort_keys=True).encode()).hexdigest()}
         if effect=='file_write':
-            i['path']=call.arguments.get('path'); i['before']=call.arguments.get('expected_sha256')
+            i['path']=call.arguments.get('path'); i['before']=call.arguments.get('expected_sha256') or self._quiet_hash(i['path'])
             if call.name=='write_file' and isinstance(call.arguments.get('content'),str): i['after']=hashlib.sha256(call.arguments['content'].encode()).hexdigest()
         elif effect=='file_patch':
             # The manifest (one entry per file) is journaled in the path column as JSON; after is known for content changes only.
-            i['path']=json.dumps([{'path':c.get('path'),'before':c.get('expected_sha256'),
+            i['path']=json.dumps([{'path':c.get('path'),'before':c.get('expected_sha256') or self._quiet_hash(c.get('path')),
                 'after':hashlib.sha256(c['content'].encode()).hexdigest() if isinstance(c.get('content'),str) else None} for c in call.arguments.get('changes') or ()])
         return i
+    def _quiet_hash(self,path):
+        """The file's revision at intent time (None when unreadable: the tool reports why); recovery compares against it."""
+        try: return self._hash(path) if isinstance(path,str) else None
+        except (OSError,ValueError,PolicyError): return None
     def reconcile(self,action):
         """Classify an interrupted action from observable state: NO_EFFECT, APPLIED, NOT_APPLIED or UNKNOWN."""
         if action['effect'] in ('read','none'): return 'NO_EFFECT'
@@ -551,12 +623,113 @@ class Tools:
         hit=sorted(self.deny_commands.intersection(os.path.basename(w) for w in re.split(r'[\s;&|()`<>"\'=]+',' '.join(argv)) if w)) if self.deny_commands else []
         if hit: return Result(False,f'Not run: {", ".join(hit)} is excluded from this run by the operator. Changing the execution environment (emulators, SDK or toolchain installs, direct device commands) needs a separate operator authorization. '
                               'Device work goes through the device_* tools. If the approved build or device step cannot work, stop and report the exact blocker with its output.',code='DENIED')
+        # ADR-0019 §11 (live: 460 sed/cat/head reads bypassed read tracking and duplicate detection): printing part of one workspace
+        # file is served by read_file; anything else (pipes, several files, other flags, paths outside the file policy) runs as written
+        if (q:=self.as_read(argv)):
+            try: return await asyncio.to_thread(self._shell_read,q)
+            except (OSError,ValueError,PolicyError): pass  # not a plain readable text file: the command runs as written
         r=await self.executor.run(argv,timeout)
+        if (moved:=await asyncio.to_thread(self._recheck)): r.text+='\n[harness: this command changed files you had read or written; their new revisions are tracked (edit_file works on them; diffs come with a conflict): '+', '.join(moved)[:600]+']'
         capability=self.resolver.by_executable(argv[0]) if r.code=='DEPENDENCY_MISSING' and self.resolver else None
         if not capability: return r
         # The exec itself failed, so the command never started: provisioning its executable and running it once more is
         # safe. Exactly one retry, restricted to catalog tools with this executable name (no alternative with other argv).
         return await self.resolver.run(capability,argv[1:],timeout,self._journal(),executable=argv[0])
+    def as_read(self,argv):
+        """A command that only prints lines of one workspace file, as the equivalent read: {'path','start','end'} (end None: to the
+        end) or {'path','tail'}; None for anything else (pipelines, substitutions, several files, other flags, links, denied paths)."""
+        if not isinstance(argv,list) or not argv or not all(isinstance(a,str) for a in argv): return None
+        if os.path.basename(argv[0]) in ('sh','bash','dash') and len(argv)==3 and argv[1]=='-c':
+            if re.search(r'[|;&<>`$()*?\n\\{}~]',argv[2]): return None
+            try: argv=shlex.split(argv[2])
+            except ValueError: return None
+        if len(argv)<2: return None
+        cmd,opts,path=os.path.basename(argv[0]),argv[1:-1],argv[-1]
+        if path.startswith('-'): return None
+        if cmd=='cat' and not opts: q={'path':path,'start':1,'end':None}
+        elif cmd in ('head','tail'):
+            m=re.fullmatch(r'-n?(\d+)',opts[0]) if len(opts)==1 else re.fullmatch(r'(\d+)',opts[1]) if len(opts)==2 and opts[0]=='-n' else None
+            n=int(m[1]) if m else 10 if not opts else 0
+            if n<1: return None
+            q={'path':path,'start':1,'end':n} if cmd=='head' else {'path':path,'tail':n}
+        elif cmd=='sed' and len(opts)==2 and opts[0]=='-n' and (m:=re.fullmatch(r'(\d+)(?:,(\d+))?p',opts[1])) and int(m[1])>=1 and int(m[2] or m[1])>=int(m[1]):
+            q={'path':path,'start':int(m[1]),'end':int(m[2] or m[1])}
+        else: return None
+        try: f=self.path(path)
+        except (ValueError,OSError): return None
+        return q if f.is_file() and not f.is_symlink() else None
+    def _shell_read(self,q):
+        n=len(self._read(self.path(q['path'])).decode('utf-8').splitlines())
+        start,end=(max(1,n-q['tail']+1),n) if 'tail' in q else (q['start'],q['end'] if q['end'] is not None else n)
+        r=self._read_text(q['path'],start,max(end,start))
+        r.text=f'[harness: served as read_file(path="{q["path"]}", start={start}, end={max(end,start)}): numbered lines, tracked like any read]\n'+r.text
+        return r
+    def _recheck(self):
+        """Seen files a command changed or deleted: their new revision is recorded as known in part (the text is not shown), so an
+        exact edit_file works and a full replacement asks for a read."""
+        out=[]
+        for rel,k in list(self.seen.items()):
+            try: p=self.path(rel); st=os.stat(p)
+            except (OSError,ValueError): self.seen.pop(rel,None); out.append(f'{rel} (deleted)'); continue
+            if k.get('stat')==(st.st_mtime_ns,st.st_size): continue
+            try: raw=self._read(p)
+            except (OSError,ValueError): continue
+            rev=hashlib.sha256(raw).hexdigest()
+            if rev!=k['rev']: out.append(f'{rel} sha256={rev[:12]}'); self.seen[rel]={**k,'rev':rev,'full':False,'stat':(st.st_mtime_ns,st.st_size)}
+            else: k['stat']=(st.st_mtime_ns,st.st_size)
+        return out
+    async def validate_prd(self,prd1,prd2,evidence=(),mandatory_in_all=False):
+        from .prd import check_pair, ID_LINE
+        rd=lambda f: self._read(self.path(f)).decode('utf-8')
+        ids=None
+        if evidence:
+            ids=set()
+            for e in evidence:
+                ref,_,f=e.rpartition('=') if '=' in e else ('','',e)
+                ids|={f'{ref}:{i}' if ref else i for i in ID_LINE.findall(rd(f))}
+        r=await asyncio.to_thread(check_pair,rd(prd1),rd(prd2),ids,mandatory_in_all)
+        return Result(bool(r['valid']),json.dumps(r,ensure_ascii=False,indent=1),code='' if r['valid'] else 'CHECK_FAILED')
+    async def validate_design(self,design,prd1,prd2,src=None):
+        from . import design as D
+        rd=lambda f: self._read(self.path(f)).decode('utf-8')
+        s=self.path(src) if src else None
+        none=(((self.history_source[2].get('objective_state') or {}).get('gate') or {}).get('operator') or {}).get('imagery_none') if self.history_source else None
+        res=next((d for d in (s.parent/'res',s.parent/'src'/'main'/'res') if (d/'values').is_dir()),None) if s else None
+        r=await asyncio.to_thread(D.contract,rd(design),rd(prd1),rd(prd2),res,s,s.parent if s else None,imagery_none=none)
+        return Result(r['classification']=='PASS',json.dumps(r,ensure_ascii=False,indent=1),code='' if r['classification']=='PASS' else 'CHECK_FAILED')
+    async def screen_context(self,screen):
+        """ADR-0019 §25: one screen's packet, compiled deterministically from the bound documents and the journal (no model text
+        beyond what those files hold), capped at SCREEN_CONTEXT_CHARS."""
+        from .prd import _sections, REQ, SCREEN
+        from .objective import capture_records
+        from . import design as D
+        data=self.history_source[2] if self.history_source else {}
+        g=((data.get('objective_state') or {}).get('gate') or {}); bind=g.get('bind') or {}
+        if not all(k in bind for k in ('prd1','prd2','design')): return Result(False,'screen_context needs an objective gate that binds prd1, prd2 and design in this run',code='UNSUPPORTED')
+        def rd(role):
+            p=self.path(bind[role]); return self._read(p).decode('utf-8','replace') if os.path.lexists(p) else ''
+        p1,p2,dm=rd('prd1'),rd('prd2'),rd('design'); a,b=_sections(p1),_sections(p2)
+        inv=[x.strip() for x in b.get('Screen inventory',()) if (m:=SCREEN.match(x)) and m.group(1)==screen]
+        if not inv: return Result(False,f'{screen} is not in the PRD-2 screen inventory of {bind["prd2"]}',code='NOT_FOUND')
+        cells=lambda x: [c.strip() for c in x.strip().strip('|').split('|')]
+        rids=sorted({c[0] for x in b.get('Requirement mapping',()) for c in [cells(x)] if len(c)>1 and re.fullmatch(r'R-\d{2,}',c[0]) and re.search(rf'\b{screen}\b',c[1])})
+        entry=re.search(rf'^(?:###\s+|[-*]\s+){screen}\b.*?(?=^(?:###\s+|[-*]\s+)SCR-\d{{2,}}\b|\Z)',D.section(dm,'Screens'),re.M|re.S)
+        latest={}
+        for c in capture_records(x['observation'] for x in self._done()):
+            if re.search(rf'(?:^|/){screen}(?:-|\.png$)',c['path']): latest[c['path']]=c
+        parts=[('Screen (PRD-2)',inv),('Navigation',[x.strip() for x in b.get('Navigation graph',()) if re.search(rf'\b{screen}\b',x)]),
+               ('Requirements it serves (PRD-1)',[x.strip() for x in a.get('Requirements',()) if (m:=REQ.match(x)) and m.group(1) in rids]),
+               ('Acceptance criteria',[x.strip() for x in a.get('Acceptance criteria',()) if (m:=re.match(r'^\s*-\s+(R-\d{2,}):',x)) and m.group(1) in rids]),
+               ('UX improvements',[x.strip() for x in b.get('UX improvements',()) if any(r in x for r in rids)]),
+               ('Design entry (DESIGN.md)',[entry.group(0).strip()] if entry else ['none: DESIGN.md has no entry for this screen']),
+               ('Creative brief',[D.section(dm,'Creative brief').strip()]),
+               ('Tokens (light/dark)',[', '.join(f'{t} {v["light"]}/{v["dark"]}' for t,v in D.tokens(dm).items())]),
+               ('Assets',[x.strip() for x in D.section(dm,'Assets','Visual assets').splitlines() if screen in x]),
+               ('Motion',[x.strip() for x in D.section(dm,'Motion').splitlines() if x.strip().startswith('| M-')]),
+               ('Latest captures',[f'{p} build {(c.get("build") or "unknown")[:12]}: '+('; '.join(f'{f["check"]} {f["element"]!r}' for f in c.get('findings') or ()) or 'no layout findings') for p,c in latest.items()]),
+               ('Open review findings',[f'{f.get("finding_id")} {f.get("severity")} {f.get("dimension")}: {f.get("observed_defect")} -> {f.get("recommended_change")}' for f in (g.get('review') or {}).get('findings',()) if f.get('screen_id')==screen])]
+        text=f'{screen} context (compiled by the harness from {bind["prd1"]}, {bind["prd2"]}, {bind["design"]} and this run\'s journal)\n'+'\n'.join(f'## {h}\n'+'\n'.join(v) for h,v in parts if any(x.strip() for x in v))
+        return Result(True,text[:SCREEN_CONTEXT_CHARS]+(f'\n[cut at {SCREEN_CONTEXT_CHARS} characters]' if len(text)>SCREEN_CONTEXT_CHARS else ''))
     async def _brave(self,query,count):
         # Retained optional Brave adapter (operator key only; never the default when MCP providers are enabled).
         response=await self.client.get('https://api.search.brave.com/res/v1/web/search',params={'q':query,'count':count},headers={'X-Subscription-Token':self.search_key,'Accept':'application/json'})
@@ -659,41 +832,116 @@ class Tools:
     async def device_back(self,observation):
         async def go(d): return await self._act(d,lambda: d.key(observation,'back'),lambda: 'pressed Back')
         return await self._device(go,current=True)
-    async def device_capture(self,path,expected_sha256,app=None):
-        if not path.endswith('.png'): return Result(False,'path must end in .png',code='INVALID_ARGUMENT')
+    def _capture_expect(self,path,expected_sha256):
+        """The revision a capture replaces, or a refusal. ADR-0019 §9 (live: 10 recaptures refused over a stale hash): without a
+        hash, a capture or file this run saw is replaced; anything else needs its hash."""
+        if not path.endswith('.png'): return Result(False,f'{path}: path must end in .png',code='INVALID_ARGUMENT')
+        if expected_sha256 is not None: return expected_sha256
+        q=self.path(path); cur=self._quiet_hash(path)
+        k=self._observed(self._rel(q)) if os.path.lexists(q) else None
+        if os.path.lexists(q) and not (k and k['rev']==cur):
+            return Result(False,f'Not captured: {path} exists and is not a capture or file this run saw; choose a new path, or pass expected_sha256={cur} to replace it.',code='CONFLICT')
+        return cur or 'absent'
+    async def device_capture(self,path,expected_sha256=None,app=None):
+        if isinstance(e:=self._capture_expect(path,expected_sha256),Result): return e
         async def go(d):
-            o=await d.observe(True)
-            if not d.in_app(o): return Result(False,f'{o["package"] or "a system window"} is in front, not {d.package}: nothing captured',code='DEVICE_BLOCKED' if o['package'] is None else 'CONFLICT')
-            r=await self._mutate(self._write,path=path,content='',expected_sha256=expected_sha256,raw=o['png'])
-            if r.ok:
-                from .design import screen_checks
-                env=await d.environment() if hasattr(d,'environment') else getattr(d,'display',None)
-                found=screen_checks(o['elements'],env)
-                from .design import look, MONOCHROME, label
-                tone=look(o['png'])
-                if found is not None and tone and tone['coloured']<MONOCHROME: found.append({'check':'monochrome','severity':'minor','element':'screen','detail':f'{tone["coloured"]:.1%} of the content area is coloured ({tone["hues"]} hue group(s)): colour carries no role here'})
-                if found is not None and self.history_source:
-                    ref=self._reference_texts()
-                    found+=[{'check':'copied-text','severity':'major','element':label(e)[:60],'detail':'the same words as a reference app screen; write our own'} for e in o['elements'] if ' '.join(label(e).split()).casefold() in ref]
-                # After a harness restart no install ran in this process: read the installed build from the device (live: 25
-                # captures recorded with no build were rejected by the gate and all of them were taken again)
-                if getattr(d,'installed_sha',None) is None and hasattr(d,'installed_build'): d.installed_sha=await d.installed_build()
-                build=getattr(d,'installed_sha',None)
-                # ADR-0018 §3 provenance: these bytes are this device observation of this installed build, with its measured
-                # environment and objective layout results; the design gate trusts a screenshot only through this record
-                r.observation={'kind':'device_capture','path':path,'sha256':hashlib.sha256(o['png']).hexdigest(),'serial':d.serial,'device_build':getattr(d,'device_build',None),
-                               'observation':o['id'],'package':o['package'],'activity':o['activity'],'build':build,'env':env,'findings':found,'look':tone,'ts':o.get('ts')}
-                r.image={'mime':'image/png','data':base64.b64encode(o['png']).decode()}  # look at every capture: 0 of 69 were viewed live
-                r.text=f'captured observation {o["id"]} ({o["activity"]}) to {path} (image attached: judge it)'+(f' from build {build[:12]}' if build else ' (installed build unknown: install it with device_install before capturing evidence)')+'; '+r.text+(f'; {len(found)} objective layout finding(s): '+'; '.join(f'{f["check"]} {f["element"]!r} {f["detail"]}' for f in found[:6]) if found else '')
-                if (old:=self._other_builds(path,build)): r.text+=f'\nThese captures in the same folder come from another build and will be refused as evidence; retake only them: {", ".join(old)}'
+            r=await self._capture(d,path,e)
+            if r.ok: r.image={'mime':'image/png','data':base64.b64encode(r.raw).decode()}  # look at every capture: 0 of 69 were viewed live
             return r
         return await self._device(go,app)
+    async def device_capture_routes(self,captures,app=None):
+        """ADR-0019 §13 (live: 78 device_launch(route) + device_capture pairs, two model requests per screen state): each route
+        launched and captured in order under one device lease, one numbered contact sheet back."""
+        if len({c['path'] for c in captures})!=len(captures): return Result(False,'each path may appear only once',code='INVALID_ARGUMENT')
+        plan=[]
+        for c in captures:
+            if isinstance(e:=self._capture_expect(c['path'],None),Result): return Result(False,e.text+' Nothing was captured.',code=e.code)
+            plan.append((c['route'],c['path'],e))
+        async def go(d):
+            from .design import sheet
+            done,lines,muts,shots=[],[],[],[]
+            for n,(route,path,expected) in enumerate(plan,1):
+                await d.launch(True,route); r=Result(False,'',code='DEVICE_BLOCKED')
+                for _ in range(LAUNCH_POLLS):  # live CPH2471: a cold debug start takes ~10 s; focus is briefly empty after it
+                    await asyncio.sleep(LAUNCH_SETTLE)
+                    r=await self._capture(d,path,expected)
+                    if r.code!='DEVICE_BLOCKED': break
+                lines.append(f'{n}. {route} -> {path}: '+(r.text if not r.ok else 'captured'+(f'; {len(r.observation["findings"])} layout finding(s): '+'; '.join(f'{f["check"]} {f["element"]!r}' for f in r.observation['findings'][:3]) if r.observation.get('findings') else '')))
+                if r.ok: done.append(r.observation); muts+=r.mutations; shots.append((n,r.raw))
+                elif r.code=='DEVICE_BLOCKED': lines.append(f'stopped: the device needs the operator; {len(plan)-n} route(s) not captured'); break
+            png=await asyncio.to_thread(sheet,shots,4,4) if shots else None
+            ok=len(done)==len(plan)
+            return Result(ok,f'{len(done)} of {len(plan)} captured'+(' (numbered contact sheet attached: judge every screen)' if png else '')+':\n'+'\n'.join(lines),
+                          {'mime':'image/png','data':base64.b64encode(png).decode()} if png else None,code='' if ok else 'PARTIAL',mutations=muts,
+                          observation={'kind':'device_captures','items':done},artifact=self._store(png,'image/png') if png else None)
+        return await self._device(go,app)
+    def _gate_bind(self):
+        return ((((self.history_source[2] if self.history_source else {}) or {}).get('objective_state') or {}).get('gate') or {}).get('bind') or {}
+    def _build_inputs(self):
+        """ADR-0019 §33: digests of what a build of the bound app is made from (None without a gate binding its source). The
+        toolchain and the build command are not observed by the harness (the model runs the build), so they are recorded as unknown."""
+        from .verify import digest
+        src=self._gate_bind().get('source')
+        if not src: return None
+        app=self.root/posixpath.dirname(posixpath.normpath(src)) if posixpath.dirname(posixpath.normpath(src)) else self.root
+        native=[app/'android'/'app'/x for x in ('build.gradle','build.gradle.kts')]+[app/'android'/'app'/'src'/'main'/'AndroidManifest.xml']
+        return {'source_digest':digest(self.root/src),'dependency_lock_digest':digest(app/'pubspec.lock'),'asset_digests':digest(app/'assets'),
+                'native_configuration_digest':hashlib.sha256(''.join(digest(f) for f in native).encode()).hexdigest(),
+                'toolchain_identity':'unknown (the harness does not run the build)','build_command':'unknown (the harness does not run the build)'}
+    def _installed_manifest(self,d,build):
+        m=getattr(d,'installed_manifest',None)
+        if m is None and build and self.history_source:  # after a restart: the journaled install of the build that is on the device
+            m=next((a['observation'].get('manifest') for a in reversed(self._done()) if a['name'] in ('device_install','device_clean_install') and a['observation'].get('apk_sha256')==build),None)
+        return m
+    def _stale_build(self,d,path,build):
+        """Why a capture into the gate's evidence folders would show a stale build, or None. Live: 52 captures were taken and then
+        retaken after source changes; a capture after the source changed no longer shows the code it is evidence for."""
+        bind=self._gate_bind(); p=posixpath.normpath(path)
+        folders=[posixpath.normpath(bind['screenshots'])] if 'screenshots' in bind else []
+        if 'design' in bind: folders.append(posixpath.join(posixpath.dirname(posixpath.normpath(bind['design'])) or '.','directions').removeprefix('./'))
+        if not any(p.startswith(f+'/') for f in folders): return None
+        m=self._installed_manifest(d,build)
+        if not m: return None  # installed before manifests existed: the gate's build-identity check still applies
+        now=self._build_inputs() or {}
+        changed=[k for k in ('source_digest','dependency_lock_digest','asset_digests','native_configuration_digest') if k in m and now.get(k)!=m[k]]
+        return f'STALE_BUILD: {", ".join(changed)} changed after the installed build {(build or "")[:12]}; rebuild, device_install, then capture' if changed else None
+    async def _capture(self,d,path,expected_sha256):
+        """Capture the current screen to `path` with its provenance; the Result carries the PNG bytes as .raw (not sent)."""
+        if getattr(d,'installed_sha',None) is None and hasattr(d,'installed_build'): d.installed_sha=await d.installed_build()
+        if (why:=await asyncio.to_thread(self._stale_build,d,path,getattr(d,'installed_sha',None))): return Result(False,why,code='CONFLICT')
+        o=await d.observe(True)
+        if not d.in_app(o): return Result(False,f'{o["package"] or "a system window"} is in front, not {d.package}: nothing captured',code='DEVICE_BLOCKED' if o['package'] is None else 'CONFLICT')
+        r=await self._mutate(self._write,path=path,content='',expected_sha256=expected_sha256,raw=o['png'])
+        if r.ok:
+            from .design import screen_checks
+            env=await d.environment() if hasattr(d,'environment') else getattr(d,'display',None)
+            found=screen_checks(o['elements'],env)
+            from .design import look, MONOCHROME, BLANK_BAND, label
+            tone=look(o['png'])
+            if found is not None and tone and tone['coloured']<MONOCHROME: found.append({'check':'monochrome','severity':'advisory','element':'screen','detail':f'{tone["coloured"]:.1%} of the content area is coloured ({tone["hues"]} hue group(s)); the review judges whether this restraint is intended by the brief'})
+            if found is not None and tone and tone.get('blank_band',0)>=BLANK_BAND: found.append({'check':'blank-band','severity':'advisory','element':'screen','detail':f'{tone["blank_band"]:.0%} of the content height is one empty band; intended (a reading margin, a hero) or an unfinished area: the review judges'})
+            if found is not None and self.history_source:
+                ref=self._reference_texts()
+                found+=[{'check':'copied-text','severity':'major','element':label(e)[:60],'detail':'the same words as a reference app screen; write our own'} for e in o['elements'] if ' '.join(label(e).split()).casefold() in ref]
+            # After a harness restart no install ran in this process: read the installed build from the device (live: 25
+            # captures recorded with no build were rejected by the gate and all of them were taken again)
+            if getattr(d,'installed_sha',None) is None and hasattr(d,'installed_build'): d.installed_sha=await d.installed_build()
+            build=getattr(d,'installed_sha',None)
+            # ADR-0018 §3 provenance: these bytes are this device observation of this installed build, with its measured
+            # environment and objective layout results; the design gate trusts a screenshot only through this record
+            r.observation={'kind':'device_capture','path':path,'sha256':hashlib.sha256(o['png']).hexdigest(),'serial':d.serial,'device_build':getattr(d,'device_build',None),
+                           'observation':o['id'],'package':o['package'],'activity':o['activity'],'build':build,'env':env,'findings':found,'look':tone,'ts':o.get('ts')}
+            r.raw=o['png']
+            r.text=f'captured observation {o["id"]} ({o["activity"]}) to {path} (image attached: judge it)'+(f' from build {build[:12]}' if build else ' (installed build unknown: install it with device_install before capturing evidence)')+'; '+r.text+(f'; {len(found)} objective layout finding(s): '+'; '.join(f'{f["check"]} {f["element"]!r} {f["detail"]}' for f in found[:6]) if found else '')
+            if (old:=self._other_builds(path,build)): r.text+=f'\nThese captures in the same folder come from another build and will be refused as evidence; retake only them: {", ".join(old)}'
+        return r
     def _other_builds(self,path,build):
         """Files beside `path` whose journaled capture came from a different build than `build` (live: four builds were mixed
         in one folder and the model learnt it only at submission, after 25 captures)."""
         if not self.history_source or not build: return []
         state,rid=self.history_source[0],self.history_source[1]
-        by_sha={a['observation']['sha256']:a['observation'].get('build') for a in state.actions(rid) if a['name']=='device_capture' and a['ok'] and a['observation'] and a['observation'].get('sha256')}
+        from .objective import capture_records
+        by_sha={c['sha256']:c.get('build') for c in capture_records(a['observation'] for a in state.actions(rid) if a['observation'])}
         here=self.path(path); folder=here.parent
         out=[]
         for f in sorted(folder.glob('*.png')) if folder.is_dir() else ():
@@ -707,8 +955,10 @@ class Tools:
         if not p.is_file() or p.suffix!='.apk' or p.stat().st_size>300_000_000: return Result(False,'path must be an .apk file in the workspace (at most 300 MB)',code='INVALID_ARGUMENT')
         async def go(d):
             v=await d.install(p,clean); n=getattr(d,'signing_note',''); d.installed_sha=hashlib.sha256(p.read_bytes()).hexdigest()
+            d.installed_manifest=await asyncio.to_thread(self._build_inputs)
             return Result(True,f'installed {path} ({", ".join(v)})'+(f'; {n}' if n else '')+'; launch it with device_launch',
-                          observation={'kind':'device_install','path':path,'apk_sha256':d.installed_sha,'package':d.package,'serial':d.serial,'version':v})
+                          observation={'kind':'device_install','path':path,'apk_sha256':d.installed_sha,'package':d.package,'serial':d.serial,'version':v,
+                                       **({'manifest':{**d.installed_manifest,'apk_digest':d.installed_sha}} if d.installed_manifest else {})})
         return await self._device(go,app)
     async def device_launch(self,restart=False,route=None,app=None):
         async def go(d):
@@ -812,12 +1062,14 @@ class Tools:
                 if 3<=len(t.split())<=6 and re.search('[A-Za-z]{3}',t): out.add(t.casefold())
         return out
     async def invoke(self,call):
+        self._load_seen()
         r=await self._invoke(call)
         # Redact before truncation so a secret is never split across the cut; applies to errors too.
         r.text,n=redact(r.text)
         if n: r.text+=f'\n[{n} likely secret value(s) redacted by harness]'
         if r.observation: r.observation['output_sha']=hashlib.sha256(r.text.encode()).hexdigest()
-        r.text,sha=self.preview(r.text)
+        if not r.ok and call.name in ('run_command','run_capability') and len(r.text)>FAIL_VIEW: r.text,sha=self.failure_view(r.text)
+        else: r.text,sha=self.preview(r.text)
         if sha and not r.artifact: r.artifact=sha
         return r
     def preview(self,text):
@@ -827,6 +1079,19 @@ class Tools:
         where=(f'full output stored: history_read(artifact="{sha}", offset={PREVIEW_HEAD})' if sha else
                'full output NOT stored (no artifact store in this context, or artifact capture limit/quota reached)')
         return (text[:PREVIEW_HEAD]+f'\n[... {len(text)-PREVIEW_HEAD-PREVIEW_TAIL} of {len(text)} chars omitted; {where} ...]\n'+text[-PREVIEW_TAIL:]),sha
+    def failure_view(self,text):
+        """(model-visible text, artifact sha) for a long failed command: its first lines, every error line with one line around it
+        (capped), and its last lines; the full redacted text is stored first."""
+        sha=self._store(text.encode('utf-8'),'text/plain; charset=utf-8')
+        lines=text.splitlines(); hits=[i for i,x in enumerate(lines) if ERROR_LINE.search(x)]
+        keep=sorted({j for i in hits for j in range(max(3,i-1),min(len(lines)-20,i+2))})
+        body,out=[],0
+        for j in keep:
+            if out>3_500: body.append(f'[... {len(keep)-len(body)} more error-context lines]'); break
+            body.append(f'{j+1}: {lines[j][:400]}'); out+=len(body[-1])
+        where=f'full output: history_read(artifact="{sha}")' if sha else 'full output NOT stored (artifact store unavailable or quota reached)'
+        return ('\n'.join(x[:400] for x in lines[:3])+f'\n[harness: {len(lines)} lines; error lines and their neighbours follow; {where}]\n'+'\n'.join(body)
+                +'\n[last lines]\n'+'\n'.join(x[:400] for x in lines[-20:])),sha
     async def _invoke(self,call):
         if call.error: return Result(False,'Invalid tool arguments: '+call.error,code='INVALID_ARGUMENT')
         if call.name not in self.entries: return Result(False,'Unknown or disabled tool: '+call.name,code='UNSUPPORTED')
