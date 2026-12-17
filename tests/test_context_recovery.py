@@ -32,7 +32,7 @@ def test_requirements_and_operator_decisions_survive_compaction(tmp_path):
         assert status == 'unverified' and data['compactions'] and data['pruned_ids']
         assert data['history'][0]['content'].startswith('build the expense app'), 'the task is never pruned'
         note = [n for n in p.notes_sent if n][-1]
-        mandatory = [ln.split(' · ')[0].strip('- ') for ln in (EXPENSE/'PRD-1.md').read_text().splitlines() if ' · mandatory · ' in ln]
+        mandatory = [ln.split(' · ')[0].strip('- ') for ln in (EXPENSE/'PRD-1.md').read_text(encoding='utf-8').splitlines() if ' · mandatory · ' in ln]
         assert mandatory and all(r in note for r in mandatory), 'every mandatory requirement is restated after pruning'
         assert note.rstrip().endswith(note.splitlines()[-1]) and 'Mandatory requirements (PRD-1.md sha256=' in note
         assert 'revise (submission abc): make the month total the hero' in note, 'the operator decision is restated'
